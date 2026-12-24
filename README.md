@@ -1,0 +1,2 @@
+# LeetAptitude
+Aptitude learning platform
