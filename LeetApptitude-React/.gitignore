@@ -1,0 +1,10 @@
+.env
+.mfa_master.key
+accounts.sqlite3
+accounts.sqlite3-*
+*.bak
+*.zip
+node_modules/
+__pycache__/
+*.pyc
+.pytest_cache/

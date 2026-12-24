@@ -1,0 +1,1 @@
+From this folder run python -m pip install -r requirements.txt then python setup_admin.py. Choose the admin application password. Run python -m uvicorn server:app --port 8000. Sign in as thirumalaikumarc.9489@gmail.com for the inbox. Use the same LEET_DB for setup and server. SMTP is optional for weekly reminders.

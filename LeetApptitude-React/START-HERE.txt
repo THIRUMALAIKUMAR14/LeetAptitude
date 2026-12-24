@@ -1,0 +1,22 @@
+LeetApptitude | Crystal 3D repair
+
+Windows upgrade
+1. Stop the old server with Ctrl+C. Keep a private backup of your working folder.
+2. Extract the archive. Merge the contents of LeetApptitude-React into your existing
+   LeetApptitude-React directory (the one containing server.py). Replace the code
+   and dist files together. Keep your existing .env, accounts.sqlite3 and
+   .mfa_master.key together. These private files are excluded from this package.
+   Keep your external Firebase credentials path and LEET_DB overrides if used.
+3. Run Start-LeetApptitude.cmd in that directory. Use Python 3.11 or 3.12.
+   The frontend is prebuilt. If the optional saved Gmail credential is unavailable,
+   the local server can use SMTP settings from .env. Set LEET_SETUP_GMAIL=1 to
+   run Gmail setup explicitly.
+4. Open http://127.0.0.1:8000/api/health and check for crystal-repair-1.
+   Then open http://127.0.0.1:8000 and press Ctrl+Shift+R.
+5. In Settings, select Light for the original pastel appearance. Existing explicit
+   Dark or System preferences are respected.
+
+Do not run the old backup server alongside this build. Do not publish the parent
+directory or private backup. Only dist is intended for static serving by FastAPI.
+For a new frontend build run npm ci and npm run build in this folder.
+For backend checks run python -m pytest -q in a separate non-production copy.
