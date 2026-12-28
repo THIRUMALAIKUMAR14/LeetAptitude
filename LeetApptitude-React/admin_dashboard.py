@@ -248,11 +248,16 @@ def install_admin_dashboard(app, connect, get_admin_user, db_path_fn) -> None:
                    WHERE NOT EXISTS (SELECT 1 FROM administrators a WHERE a.uid=u.id)
                    ORDER BY u.id ASC"""
             ).fetchall()
+        def _csv_safe(val: Any) -> Any:
+            if isinstance(val, str) and val and val[0] in ("=", "+", "-", "@", "\t", "\r"):
+                return "'" + val
+            return val
+
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow(["student_id", "name", "status", "college", "total_attempts", "unique_solved"])
         for r in rows:
-            writer.writerow(r)
+            writer.writerow([_csv_safe(v) for v in r])
         return Response(
             content=buf.getvalue(),
             media_type="text/csv",

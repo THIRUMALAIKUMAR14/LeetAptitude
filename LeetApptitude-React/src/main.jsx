@@ -20,7 +20,6 @@ import './ultimate.css';
 import './prism.css';
 import { FloatingMathLayer, apiJson, applyTheme } from './components/SharedUI';
 
-const ADMIN_EMAIL='thirumalaikumarc.9489@gmail.com';
 const AdminMfaEnroll=React.lazy(()=>import('./adminMfa').then(m=>({default:m.AdminMfaEnroll})));
 const AdminMfaVerify=React.lazy(()=>import('./adminMfa').then(m=>({default:m.AdminMfaVerify})));
 
@@ -134,7 +133,7 @@ function Auth({onLogin}){
  const [showPw,setShowPw]=useState(false);
  const [showConfirm,setShowConfirm]=useState(false);
  const [mfaChallenge,setMfaChallenge]=useState(null);
- const [mfaEnroll,setMfaEnroll]=useState(()=>location.hash==='#admin-enroll'?{email:ADMIN_EMAIL,password:''}:null);
+ const [mfaEnroll,setMfaEnroll]=useState(()=>location.hash==='#admin-enroll'?{email:'',password:''}:null);
  const [form,setForm]=useState({name:'',email:'',password:'',confirm_password:''});
  const [linkPassword,setLinkPassword]=useState('');
 
@@ -180,10 +179,6 @@ function Auth({onLogin}){
   const email=form.email.trim().toLowerCase();
   if(!email){
    setStatus('Enter your email address above first.');
-   return;
-  }
-  if(email===ADMIN_EMAIL){
-   setStatus('Administrator passwords are managed via setup_admin.py or Security Center.');
    return;
   }
   setBusy(true);setStatus('');
@@ -237,19 +232,6 @@ function Auth({onLogin}){
     return;
    }
    if(!signup){
-    if(email===ADMIN_EMAIL){
-     const res=await api('login',{email,password:form.password});
-     if(res.mfa_enrollment_required){
-      setMfaEnroll({email,password:form.password});
-      return;
-     }
-     if(res.mfa_required){
-      setMfaChallenge(res);
-      return;
-     }
-     onLogin(res);
-     return;
-    }
     try{
      const cred=await signInWithEmailAndPassword(auth,email,form.password);
      if(!cred.user.emailVerified){
@@ -262,7 +244,16 @@ function Auth({onLogin}){
      const code=fbErr?.code||'';
      if(code==='auth/user-not-found'||code==='auth/invalid-credential'){
       try{
-       onLogin(await api('login',{email,password:form.password}));
+       const res=await api('login',{email,password:form.password});
+       if(res.mfa_enrollment_required){
+        setMfaEnroll({email,password:form.password});
+        return;
+       }
+       if(res.mfa_required){
+        setMfaChallenge(res);
+        return;
+       }
+       onLogin(res);
        return;
       }catch{
        throw fbErr;
@@ -273,7 +264,6 @@ function Auth({onLogin}){
    }else{
     const name=form.name.trim().replace(/\s+/g,' ');
     if(!name)throw Error('Enter your full name.');
-    if(email===ADMIN_EMAIL)throw Error('This account is reserved for the administrator.');
     if(form.password.length<8)throw Error('Password must be at least 8 characters.');
     if(form.password!==form.confirm_password)throw Error('Passwords do not match.');
 
@@ -442,15 +432,17 @@ function Auth({onLogin}){
        {busy?'Please wait…':signup?'Create Account':'Login'}
       </button>
 
-      {!signup&&form.email.trim().toLowerCase()===ADMIN_EMAIL&&isWebAuthnSupported()&&(
+      {!signup&&isWebAuthnSupported()&&(
        <button
         type="button"
         className="btn auth-submit"
         style={{marginTop:10}}
         disabled={busy}
         onClick={async()=>{
+         const passkeyEmail=form.email.trim().toLowerCase();
+         if(!passkeyEmail){setStatus('Enter your email address above first.');return;}
          setBusy(true);setStatus('');
-         try{onLogin(await loginPasskeyFlow(ADMIN_EMAIL))}
+         try{onLogin(await loginPasskeyFlow(passkeyEmail))}
          catch(err){setStatus(err?.message||'Passkey sign-in failed.')}
          finally{setBusy(false)}
         }}

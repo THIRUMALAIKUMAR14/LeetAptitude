@@ -1,6 +1,6 @@
 import React from 'react';
 import { ArrowLeft, ArrowUpRight, Check } from 'lucide-react';
-import { topics } from './bank';
+import { topics } from './topicsMeta';
 import { Game } from './game';
 
 export const ROADMAP_STAGES = [

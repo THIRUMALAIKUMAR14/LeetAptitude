@@ -107,14 +107,22 @@ def install(app,connect,user):
             best=db.execute('select max(score) from runs where uid=? and signature=?',(uid,signature)).fetchone()[0]
             score=0
             times=run.times_ms or [0]*len(run.ids)
+            review=[]
             for idx,(q,a) in enumerate(zip(run.ids,run.answers)):
-                is_cor=(a==KEYS[q][0])
+                correct_key=KEYS[q][0]
+                is_cor=(a==correct_key)
                 if is_cor:
                     score+=1
                     db.execute('insert or ignore into mastery values(?,?)',(uid,q))
                 if a:
                     t_ms=times[idx] if idx<len(times) else 0
                     record_attempt(db, uid, q, 'mock', a, is_cor, t_ms)
-            receipt=dict(previous=best,score=score)
+                review.append(dict(id=q,correct=is_cor,correct_answer=correct_key))
+            receipt=dict(previous=best,score=score,review=review)
             db.execute('insert into runs values(?,?,?,?,?,?)',(uid,rid,signature,score,date,json.dumps(receipt)))
+            try:
+                from questions_api import release_user_mock_locks
+                release_user_mock_locks(db, uid=uid)
+            except Exception:
+                pass
             return receipt

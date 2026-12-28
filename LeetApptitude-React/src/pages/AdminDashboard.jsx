@@ -15,7 +15,7 @@ import {
   Trophy,
   Users,
 } from 'lucide-react';
-import { topics } from '../bank';
+import { topics } from '../topicsMeta';
 import { Inbox } from '../feedback';
 import { SecurityCenter } from '../SecurityCenter';
 import AdminAIManagement from './AdminAIManagement';

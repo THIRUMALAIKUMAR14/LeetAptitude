@@ -52,9 +52,12 @@ export function Feedback({ selectedThreadId, onSubmitted }) {
     if (busy || !message.trim()) return;
     lock(true);
     try {
+      const headers = { 'Content-Type': 'application/json' };
+      const csrf = getCookie('leet_csrf');
+      if (csrf) headers['X-CSRF-Token'] = csrf;
       const r = await fetch('/api/feedback', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ message, category, client_id: clientId }),
       });
       if (!r.ok) throw Error();

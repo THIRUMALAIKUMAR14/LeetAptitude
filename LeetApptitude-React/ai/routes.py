@@ -85,6 +85,21 @@ def check_active_assessment_block(db: sqlite3.Connection, uid: int, source: str 
     except sqlite3.OperationalError:
         pass
 
+    try:
+        from mock_engine import expire_overdue_mock_sessions
+        from questions_api import expire_stale_mock_locks
+
+        expire_overdue_mock_sessions(db, uid=uid)
+        expire_stale_mock_locks(db, uid=uid)
+        active_mock = db.execute(
+            "SELECT lock_id FROM active_mock_locks WHERE uid = ? AND status = 'active' AND expires_at > ? LIMIT 1",
+            (uid, int(time.time())),
+        ).fetchone()
+        if active_mock:
+            return "Solution reveals and AI assistance are disabled during an active Mock Test."
+    except sqlite3.OperationalError:
+        pass
+
     return None
 
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Briefcase, ExternalLink, FileCheck, Play, Timer } from 'lucide-react';
 import { SkeletonBlock, apiJson } from '../components/SharedUI';
+import { sanitizeSvg } from '../utils/sanitize';
 
 export default function CompaniesPage({ onNotify }) {
   const [companies, setCompanies] = useState([]);
@@ -101,7 +102,7 @@ export default function CompaniesPage({ onNotify }) {
               <strong>Q{idx + 1} · {q.topic_name}</strong>
               <span className="u-pill">{q.difficulty}</span>
             </div>
-            {q.chart_svg && <div className="chart" dangerouslySetInnerHTML={{ __html: q.chart_svg }} />}
+            {q.chart_svg && <div className="chart" dangerouslySetInnerHTML={{ __html: sanitizeSvg(q.chart_svg) }} />}
             <p className="q">{q.text}</p>
             <div className="answers">
               {Object.entries(q.options || {}).sort().map(([k, v]) => (

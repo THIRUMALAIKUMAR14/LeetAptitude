@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Bell } from 'lucide-react';
+import { getCookie } from './webauthn';
 
 export function NotificationBell({ onSelectThread, refreshSignal }) {
   const [open, setOpen] = useState(false);
@@ -54,7 +55,9 @@ export function NotificationBell({ onSelectThread, refreshSignal }) {
       setItems((prev) => prev.map((n) => (n.id === item.id ? { ...n, read: true } : n)));
       setUnread((u) => Math.max(0, u - 1));
       try {
-        const res = await fetch(`/api/notifications/${item.id}/read`, { method: 'POST' });
+        const csrf = getCookie('leet_csrf');
+        const headers = csrf ? { 'X-CSRF-Token': csrf } : {};
+        const res = await fetch(`/api/notifications/${item.id}/read`, { method: 'POST', headers });
         if (res.ok) {
           const data = await res.json();
           setUnread(data.unread ?? 0);
@@ -66,7 +69,9 @@ export function NotificationBell({ onSelectThread, refreshSignal }) {
 
   async function markAllRead() {
     try {
-      await fetch('/api/notifications/read-all', { method: 'POST' });
+      const csrf = getCookie('leet_csrf');
+      const headers = csrf ? { 'X-CSRF-Token': csrf } : {};
+      await fetch('/api/notifications/read-all', { method: 'POST', headers });
       setItems((prev) => prev.map((n) => ({ ...n, read: true })));
       setUnread(0);
     } catch {}

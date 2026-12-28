@@ -9,7 +9,7 @@ import {
   PieChart,
   TrendingUp,
 } from 'lucide-react';
-import { topics } from './bank';
+import { topics } from './topicsMeta';
 
 export const Game = React.createContext(null);
 export const qid = (r) => [r.c, r.s, r.n].join('-');

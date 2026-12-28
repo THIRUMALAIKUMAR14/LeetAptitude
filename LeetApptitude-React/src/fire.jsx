@@ -1,14 +1,45 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, CheckCircle2, ChevronRight, X } from 'lucide-react';
-import { CHARTS, topics } from './bank';
+import { topics } from './topicsMeta';
 import { Game } from './game';
+import { getCookie } from './webauthn';
+import { sanitizeSvg } from './utils/sanitize';
 
-export function FireModal({ lookup, onSolvedChange, onClose }) {
+export function FireModal({ onSolvedChange, onClose }) {
   const g = React.useContext(Game);
+  const [questions, setQuestions] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [activeId, setActiveId] = useState(null);
   const [pick, setPick] = useState('');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState(null);
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setLoadError('');
+    fetch('/api/fire/today')
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw Error(typeof data.detail === 'string' ? data.detail : 'Could not load daily streak questions.');
+        return data;
+      })
+      .then((data) => {
+        if (!alive) return;
+        setQuestions(data.questions || []);
+        if (Array.isArray(data.fire_solved)) {
+          onSolvedChange(data.fire_solved, data.fire_streak ?? 0);
+        }
+      })
+      .catch((e) => {
+        if (alive) setLoadError(e.message || 'Could not load daily streak questions.');
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => { alive = false; };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -18,21 +49,21 @@ export function FireModal({ lookup, onSolvedChange, onClose }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  const items = (g?.fire_items || [])
-    .map((id) => ({ id, r: lookup.get(id) }))
-    .filter((item) => item.r);
   const solvedSet = new Set(g?.fire_solved || []);
   const streak = g?.fire_streak ?? 0;
-  const activeItem = activeId ? items.find((item) => item.id === activeId) : null;
+  const activeItem = activeId ? questions.find((q) => q.id === activeId) : null;
 
   async function submitAnswer() {
     if (!activeItem || !pick || busy) return;
     setBusy(true);
     setFeedback(null);
     try {
+      const headers = { 'Content-Type': 'application/json' };
+      const csrf = getCookie('leet_csrf');
+      if (csrf) headers['X-CSRF-Token'] = csrf;
       const res = await fetch('/api/fire/answer', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ id: activeItem.id, answer: pick }),
       });
       const data = await res.json();
@@ -86,7 +117,11 @@ export function FireModal({ lookup, onSolvedChange, onClose }) {
 
         <progress className="thin-bar" max="3" value={solvedSet.size} />
 
-        {activeItem ? (
+        {loading ? (
+          <p className="sub" style={{ marginTop: 14 }}>Loading today’s questions…</p>
+        ) : loadError ? (
+          <p className="warn" role="alert" style={{ marginTop: 14 }}>{loadError}</p>
+        ) : activeItem ? (
           <div style={{ marginTop: 14 }}>
             <button
               type="button"
@@ -101,15 +136,15 @@ export function FireModal({ lookup, onSolvedChange, onClose }) {
               <span>Back to 3 questions</span>
             </button>
             <p className="sub" style={{ margin: '12px 0 8px' }}>
-              {topics[activeItem.r.c][0]} · Set {activeItem.r.s + 1} · Q{activeItem.r.n}
+              {topics[activeItem.topic_id]?.[0] || activeItem.topic_name} · Set {(activeItem.set_index ?? 0) + 1} · Q{activeItem.q_num}
             </p>
             <div className="glass-card" style={{ padding: 18, marginBottom: 0 }}>
-              {activeItem.r.d.context && (
-                <div className="chart" dangerouslySetInnerHTML={{ __html: CHARTS[activeItem.r.d.context] }} />
+              {activeItem.chart_svg && (
+                <div className="chart" dangerouslySetInnerHTML={{ __html: sanitizeSvg(activeItem.chart_svg) }} />
               )}
-              <p className="q" style={{ marginTop: 0 }}>{activeItem.r.d.text}</p>
+              <p className="q" style={{ marginTop: 0 }}>{activeItem.text}</p>
               <div className="answers">
-                {Object.entries(activeItem.r.d.options)
+                {Object.entries(activeItem.options || {})
                   .sort()
                   .map(([k, v]) => (
                     <button
@@ -148,22 +183,22 @@ export function FireModal({ lookup, onSolvedChange, onClose }) {
                 All 3 questions solved today! A new set arrives at midnight IST.
               </p>
             )}
-            {items.map(({ id, r }, idx) => {
-              const solved = solvedSet.has(id);
+            {questions.map((q, idx) => {
+              const solved = solvedSet.has(q.id);
               return (
                 <button
                   type="button"
-                  key={id}
+                  key={q.id}
                   className={`fire-item ${solved ? 'is-solved' : ''}`}
                   onClick={() => {
-                    setActiveId(id);
+                    setActiveId(q.id);
                     setPick('');
                     setFeedback(null);
                   }}
                 >
                   <span>
                     <strong>Question {idx + 1}</strong>
-                    <small>{topics[r.c][0]}</small>
+                    <small>{topics[q.topic_id]?.[0] || q.topic_name}</small>
                   </span>
                   <span className="fire-status row">
                     {solved ? <><CheckCircle2 size={16} strokeWidth={2} /> Solved</> : <>Solve <ChevronRight size={16} strokeWidth={1.75} /></>}

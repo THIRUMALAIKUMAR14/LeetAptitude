@@ -1,9 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Calendar, RefreshCw, Trophy } from 'lucide-react';
-import { CHARTS, topics } from './bank';
+import { topics } from './topicsMeta';
+import { getCookie } from './webauthn';
+import { sanitizeSvg } from './utils/sanitize';
 
 async function request(path, body) {
-  const res = await fetch('/api/' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  const headers = body ? { 'Content-Type': 'application/json' } : {};
+  if (body) {
+    const csrf = getCookie('leet_csrf');
+    if (csrf) headers['X-CSRF-Token'] = csrf;
+  }
+  const res = await fetch('/api/' + path, body ? { method: 'POST', headers, body: JSON.stringify(body) } : {});
   const v = await res.json();
   if (!res.ok) throw Error(typeof v.detail === 'string' ? v.detail : 'Please check your entry and try again.');
   return v;
@@ -15,7 +22,7 @@ const Back = () => (
   </button>
 );
 
-export function Weekly({ lookup }) {
+export function Weekly() {
   const [data, setData] = useState(null);
   const [index, setIndex] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -60,7 +67,7 @@ export function Weekly({ lookup }) {
     }
   }
 
-  const q = data?.items.length ? lookup.get(data.items[index]) : null;
+  const q = data?.questions?.length ? data.questions[index] : null;
   const seconds = data ? Math.max(0, Math.ceil(data.end - clock / 1000)) : 0;
   const count = Object.keys(data?.answers || {}).length;
 
@@ -99,21 +106,21 @@ export function Weekly({ lookup }) {
           {data.live && !data.finished && q ? (
             <section className="sheet">
               <div className="row spread">
-                <b>{topics[q.c][0]}</b>
+                <b>{topics[q.topic_id]?.[0] || q.topic_name}</b>
                 <span id="clock">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')} left</span>
               </div>
               <p className="sub num" style={{ marginTop: 8 }}>Question {index + 1} / 25 · {count} saved</p>
               <progress className="thin-bar" value={count} max={25} />
-              {q.d.context && <div className="chart" dangerouslySetInnerHTML={{ __html: CHARTS[q.d.context] }} />}
-              <p className="q">{q.d.text}</p>
+              {q.chart_svg && <div className="chart" dangerouslySetInnerHTML={{ __html: sanitizeSvg(q.chart_svg) }} />}
+              <p className="q">{q.text}</p>
               <div className="answers">
-                {Object.entries(q.d.options).map(([k, v]) => (
+                {Object.entries(q.options || {}).map(([k, v]) => (
                   <button
                     key={k}
                     disabled={busy}
                     className="opt"
-                    aria-pressed={data.answers[data.items[index]] === k}
-                    onClick={() => save({ [data.items[index]]: k })}
+                    aria-pressed={data.answers[q.id] === k}
+                    onClick={() => save({ [q.id]: k })}
                   >
                     <b>{k}</b> <span>{v}</span>
                   </button>

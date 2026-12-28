@@ -3,6 +3,7 @@ import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { AlertTriangle, CheckCircle2, Flag, Info, X } from 'lucide-react';
 import { getCookie } from '../webauthn';
+import { sanitizeKatex } from '../utils/sanitize';
 
 export async function apiJson(path, { method = 'GET', body, timeoutMs = 15000 } = {}) {
   const ctrl = new AbortController();
@@ -212,7 +213,7 @@ export function MathText({ text }) {
           const expr = part.slice(1, -1);
           try {
             const html = katex.renderToString(expr, { throwOnError: false, displayMode: false });
-            return <span key={idx} dangerouslySetInnerHTML={{ __html: html }} />;
+            return <span key={idx} dangerouslySetInnerHTML={{ __html: sanitizeKatex(html) }} />;
           } catch {
             return <code key={idx}>{expr}</code>;
           }

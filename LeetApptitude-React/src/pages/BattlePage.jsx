@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Copy, Play, RefreshCw, Swords, Trophy, Users, Zap } from 'lucide-react';
-import { topics } from '../bank';
+import { topics } from '../topicsMeta';
 import { apiJson } from '../components/SharedUI';
+import { sanitizeSvg } from '../utils/sanitize';
 
 export default function BattlePage({ user, onNotify }) {
   const [tab, setTab] = useState('create');
@@ -302,7 +303,7 @@ export default function BattlePage({ user, onNotify }) {
               <span className="u-pill primary">Question {cq.index + 1} / {cq.total} · {cq.topic_name}</span>
               <span className={`u-pill num ${timeLeft <= 10 ? 'err' : 'warn'}`}>⏱ {timeLeft}s</span>
             </div>
-            {cq.chart_svg && <div className="chart" dangerouslySetInnerHTML={{ __html: cq.chart_svg }} />}
+            {cq.chart_svg && <div className="chart" dangerouslySetInnerHTML={{ __html: sanitizeSvg(cq.chart_svg) }} />}
             <p className="q">{cq.text}</p>
             <div className="answers">
               {Object.entries(cq.options || {}).sort().map(([k, v]) => (
