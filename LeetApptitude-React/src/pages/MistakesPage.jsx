@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { BookMarked, Bookmark, Bot, CheckCircle2, Clock, Search } from 'lucide-react';
-import { topics } from '../bank';
+import { topics } from '../topicsMeta';
 import { SkeletonBlock, apiJson } from '../components/SharedUI';
 
 export default function MistakesPage({ onNotify, onAskAI }) {

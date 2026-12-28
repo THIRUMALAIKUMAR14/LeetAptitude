@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Bookmark, Bot, FolderPlus, Pencil, Search, Trash2 } from 'lucide-react';
-import { topics } from '../bank';
+import { topics } from '../topicsMeta';
 import { SkeletonBlock, apiJson } from '../components/SharedUI';
 
 export default function BookmarksPage({ onNotify, onAskAI }) {

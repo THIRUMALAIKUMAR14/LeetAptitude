@@ -1,0 +1,19 @@
+# syntax=docker/dockerfile:1
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    APP_ENV=production
+
+RUN addgroup --system app && adduser --system --ingroup app app
+WORKDIR /app
+
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY --chown=app:app . /app
+
+USER app
+
+# Placeholder entrypoint for Phase 7 dedicated arq/Celery worker service.
+CMD ["python", "-c", "import time; print('Worker ready (configure arq/Celery queue in Phase 7)'); time.sleep(3600)"]

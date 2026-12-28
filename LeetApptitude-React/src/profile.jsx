@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, ArrowUpRight, Award, Download, ExternalLink, FileCheck, LogOut, Menu, ShieldCheck } from 'lucide-react';
-import { topics } from './bank';
+import { topics } from './topicsMeta';
 import { Game } from './game';
 import { NotificationBell } from './notifications';
 import { ActivityHeatmap } from './components/ActivityHeatmap';

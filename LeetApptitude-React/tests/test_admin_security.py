@@ -416,6 +416,14 @@ def test_enrollment_clock_tolerance_and_leading_zero_preservation(env_app, monke
     zero_code = totp.at(zero_ts)
     assert len(zero_code) == 6 and zero_code.startswith("0")
 
+    # Keep the chosen future timestamp inside the isolated test challenge's TTL window
+    # without weakening CHALLENGE_TTL in production code.
+    with closing(sqlite3.connect(db_file)) as db, db:
+        db.execute(
+            "UPDATE admin_auth_challenges SET expires_at=? WHERE id=?",
+            (float(zero_ts + 300), admin_security.hash_token(data["enroll_challenge"])),
+        )
+
     # Verify with +1 step clock tolerance (server is 30s ahead of authenticator)
     monkeypatch.setattr(admin_security.time, "time", lambda: float(zero_ts + 30))
     r2 = client.post(

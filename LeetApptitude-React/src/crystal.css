@@ -1,4 +1,6 @@
 html,body{background:#eff5f8;color:#172033}
+.skip-link{position:absolute;left:-9999px;top:8px;z-index:9999;padding:8px 14px;border-radius:10px;background:#101621;color:#fff;font-weight:600;text-decoration:none}
+.skip-link:focus{left:12px;outline:2px solid #38bdf8;outline-offset:2px}
 #root{isolation:isolate}
 #portal{z-index:-1;overflow:hidden;background:radial-gradient(ellipse at 90% 5%,#fff9ed 0%,transparent 42%),radial-gradient(ellipse at 2% 8%,#c5ebf0,transparent 55%),linear-gradient(145deg,#deedfc,#eceefa 58%,#fff6ef)}
 #portal:before,#portal:after{content:"";position:absolute;width:88vw;height:55vw;left:-36vw;top:45vh;border-radius:50%;transform:translateX(var(--pan,0px)) rotate(-28deg);background:linear-gradient(173deg,#fff9,#a7e0f464 9%,#f9faff9e 25%,transparent 51%);box-shadow:inset 0 4px 6px #fff,0 -12px 55px #89bce545;transition:transform .6s ease-out}

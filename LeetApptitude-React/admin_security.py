@@ -2,6 +2,7 @@ import base64
 import hashlib
 import hmac
 import io
+import ipaddress
 import json
 import logging
 import os
@@ -27,7 +28,11 @@ from webauthn.helpers.structs import (
     UserVerificationRequirement,
 )
 
-ADMIN_EMAIL = "thirumalaikumarc.9489@gmail.com"
+ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "").strip().lower()
+if not ADMIN_EMAIL:
+    if os.getenv("APP_ENV", "local").strip().lower() == "production":
+        raise RuntimeError("ADMIN_EMAIL must be configured when APP_ENV=production.")
+    ADMIN_EMAIL = "thirumalaikumarc.9489@gmail.com"
 ISSUER_NAME = "LeetApptitude"
 INDIA_TZ = timezone(timedelta(hours=5, minutes=30))
 
@@ -48,9 +53,23 @@ logger = logging.getLogger("leetapptitude.security")
 
 
 def _master_key_bytes() -> bytes:
+    is_prod = os.getenv("APP_ENV", "local").strip().lower() == "production"
     raw = os.getenv("LEET_MFA_MASTER_KEY", "").strip()
     if raw:
-        return raw.encode("utf-8")
+        key_bytes = raw.encode("utf-8")
+        try:
+            Fernet(key_bytes)
+        except Exception as exc:
+            raise RuntimeError(
+                "Invalid LEET_MFA_MASTER_KEY format. Generate a valid Fernet key with: "
+                "python -c \"from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
+            ) from exc
+        return key_bytes
+    if is_prod:
+        raise RuntimeError(
+            "LEET_MFA_MASTER_KEY is required when APP_ENV=production. "
+            "Refusing to auto-generate an ephemeral key in production."
+        )
     key_file = Path(__file__).resolve().parent / ".mfa_master.key"
     if key_file.is_file():
         return key_file.read_text(encoding="utf-8").strip().encode("utf-8")
@@ -92,11 +111,36 @@ def format_ist(ts: int | float) -> str:
     return dt.strftime("%d %b %Y, %I:%M:%S %p IST")
 
 
+def _is_trusted_proxy(peer_ip: str) -> bool:
+    raw = os.getenv("TRUSTED_PROXIES", "").strip()
+    if not raw or not peer_ip:
+        return False
+    try:
+        peer = ipaddress.ip_address(peer_ip)
+    except ValueError:
+        return False
+    for entry in raw.split(","):
+        token = entry.strip()
+        if not token:
+            continue
+        try:
+            if "/" in token:
+                if peer in ipaddress.ip_network(token, strict=False):
+                    return True
+            elif peer == ipaddress.ip_address(token):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    if forwarded:
-        return forwarded[:64]
-    return (request.client.host if request.client else "unknown")[:64]
+    peer = (request.client.host if request.client else "unknown")[:64]
+    if _is_trusted_proxy(peer):
+        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if forwarded:
+            return forwarded[:64]
+    return peer
 
 
 def parse_user_agent(ua: str) -> tuple[str, str, str]:

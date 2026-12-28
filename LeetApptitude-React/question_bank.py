@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 from functools import lru_cache
@@ -170,9 +171,20 @@ def get_topic_info(topic_id: int) -> dict[str, Any]:
     }
 
 
+def _use_db_source(db: sqlite3.Connection | None) -> bool:
+    """Use canonical DB tables when populated unless LEET_BANK_SOURCE=legacy is set for rollback."""
+    if os.getenv("LEET_BANK_SOURCE", "db").strip().lower() == "legacy":
+        return False
+    if db is None:
+        return False
+    try:
+        row = db.execute("SELECT 1 FROM questions WHERE is_custom=0 LIMIT 1").fetchone()
+        return row is not None
+    except sqlite3.OperationalError:
+        return False
+
+
 def get_question(qid: str, db: sqlite3.Connection | None = None, include_answer: bool = True) -> dict[str, Any] | None:
-    assets = _load_bank_assets()
-    base = assets["questions"].get(qid)
     override = None
     if db is not None:
         override = db.execute(
@@ -185,6 +197,16 @@ def get_question(qid: str, db: sqlite3.Connection | None = None, include_answer:
         topic_id, text, options_json, correct_ans, sol, formula, diff_f, rev_no, active = override
         if not active:
             return None
+        base_ctx = None
+        base_svg = None
+        if _use_db_source(db):
+            brow = db.execute("SELECT chart_key, chart_svg FROM questions WHERE id=?", (qid,)).fetchone()
+            if brow:
+                base_ctx, base_svg = brow
+        else:
+            base = _load_bank_assets()["questions"].get(qid)
+            if base:
+                base_ctx, base_svg = base.get("context"), base.get("chart_svg")
         item = {
             "id": qid,
             "topic_id": topic_id,
@@ -196,12 +218,53 @@ def get_question(qid: str, db: sqlite3.Connection | None = None, include_answer:
             "formula": formula,
             "difficulty_score": float(diff_f),
             "difficulty": difficulty_tier(float(diff_f)),
-            "context": base.get("context") if base else None,
-            "chart_svg": base.get("chart_svg") if base else None,
+            "context": base_ctx,
+            "chart_svg": base_svg,
             "eligible": True,
             "revision_no": rev_no,
         }
-    elif base:
+    elif _use_db_source(db):
+        row = db.execute(
+            """SELECT id, topic_id, set_index, q_num, set_title, text, options_json,
+                      correct_answer, solution_text, book_solution_json, book_page,
+                      formula, difficulty_score, difficulty_tier, chart_key, chart_svg,
+                      is_practice, hold, source_conflict, eligible, revision_no, active
+               FROM questions WHERE id=?""",
+            (qid,),
+        ).fetchone()
+        if not row or not row[21]:
+            return None
+        book_sol = json.loads(row[9] or "[]")
+        item = {
+            "id": row[0],
+            "topic_id": row[1],
+            "topic_name": TOPIC_NAMES[row[1]] if 0 <= row[1] < len(TOPIC_NAMES) else f"Topic {row[1]}",
+            "set_index": row[2],
+            "set_title": row[4],
+            "q_num": row[3],
+            "text": row[5],
+            "options": json.loads(row[6] or "{}"),
+            "correct_answer": row[7],
+            "solution": row[8],
+            "formula": row[11],
+            "difficulty_score": float(row[12]),
+            "difficulty": row[13],
+            "context": row[14],
+            "chart_svg": row[15],
+            "is_practice": bool(row[16]),
+            "hold": bool(row[17]),
+            "source_conflict": bool(row[18]),
+            "eligible": bool(row[19]),
+            "revision_no": row[20],
+        }
+        if book_sol and not item["source_conflict"]:
+            item["book_solution"] = book_sol
+            item["book_page"] = row[10]
+    else:
+        assets = _load_bank_assets()
+        base = assets["questions"].get(qid)
+        if not base:
+            return None
         item = dict(base)
         sol_map = _load_chapter_solutions(base["topic_id"])
         rec = sol_map.get(f"{base['set_index']}-{base['q_num']}")
@@ -210,13 +273,12 @@ def get_question(qid: str, db: sqlite3.Connection | None = None, include_answer:
             item["book_page"] = rec[0]
         formulas = assets["formulas"][base["topic_id"]] if base["topic_id"] < len(assets["formulas"]) else []
         item["formula"] = formulas[0] if formulas else ""
-    else:
-        return None
 
     if not include_answer:
         item.pop("correct_answer", None)
         item.pop("solution", None)
         item.pop("book_solution", None)
+        item.pop("book_page", None)
     return item
 
 
@@ -228,6 +290,11 @@ def get_correct_answer(qid: str, db: sqlite3.Connection | None = None) -> str | 
         ).fetchone()
         if row:
             return row[0] if row[1] else None
+    if _use_db_source(db):
+        row = db.execute("SELECT correct_answer, active FROM questions WHERE id=?", (qid,)).fetchone()
+        if row and row[1]:
+            return row[0]
+        return None
     assets = _load_bank_assets()
     k = assets["keys"].get(qid)
     return k[0] if k else None
@@ -238,14 +305,24 @@ def list_eligible_questions(
     difficulty: str | None = None,
     db: sqlite3.Connection | None = None,
 ) -> list[str]:
-    assets = _load_bank_assets()
     target_topics = topics if topics else list(range(len(TOPIC_NAMES)))
     result: list[str] = []
-    for c in target_topics:
+    if _use_db_source(db):
+        placeholders = ",".join("?" for _ in target_topics)
+        params: list[Any] = list(target_topics)
+        sql = f"SELECT id FROM questions WHERE is_custom=0 AND active=1 AND eligible=1 AND topic_id IN ({placeholders})"
         if difficulty in ("easy", "medium", "hard"):
-            result.extend(assets["by_topic_diff"].get((c, difficulty), []))
-        else:
-            result.extend(assets["by_topic"].get(c, []))
+            sql += " AND difficulty_tier=?"
+            params.append(difficulty)
+        sql += " ORDER BY topic_id, set_index, q_num"
+        result.extend(r[0] for r in db.execute(sql, tuple(params)).fetchall())
+    else:
+        assets = _load_bank_assets()
+        for c in target_topics:
+            if difficulty in ("easy", "medium", "hard"):
+                result.extend(assets["by_topic_diff"].get((c, difficulty), []))
+            else:
+                result.extend(assets["by_topic"].get(c, []))
     if db is not None:
         custom_rows = db.execute(
             "SELECT question_id, topic_id, difficulty FROM question_overrides WHERE is_custom=1 AND active=1"
@@ -258,6 +335,96 @@ def list_eligible_questions(
     return result
 
 
-def total_eligible_by_topic() -> list[int]:
+def list_topics_summary(db: sqlite3.Connection) -> list[dict[str, Any]]:
+    totals = total_eligible_by_topic(db)
+    if _use_db_source(db):
+        rows = db.execute(
+            "SELECT id, slug, name, formulas_json, video_title, video_youtube_id, prerequisites_json, enabled FROM topics ORDER BY id"
+        ).fetchall()
+        return [
+            {
+                "id": r[0],
+                "slug": r[1],
+                "name": r[2],
+                "formulas": json.loads(r[3] or "[]"),
+                "video": {"title": r[4], "youtube_id": r[5]} if r[5] else None,
+                "prerequisites": json.loads(r[6] or "[]"),
+                "enabled": bool(r[7]),
+                "eligible_count": totals[r[0]] if r[0] < len(totals) else 0,
+            }
+            for r in rows
+        ]
+    return [get_topic_info(i) for i in range(len(TOPIC_NAMES))]
+
+
+def list_topic_questions_meta(db: sqlite3.Connection, topic_id: int, limit: int = 200, offset: int = 0) -> dict[str, Any]:
+    limit = max(1, min(limit, 500))
+    offset = max(0, offset)
+    if _use_db_source(db):
+        total = db.execute(
+            "SELECT COUNT(*) FROM questions WHERE topic_id=? AND active=1 AND has_text=1",
+            (topic_id,),
+        ).fetchone()[0]
+        rows = db.execute(
+            """SELECT id, set_index, q_num, set_title, difficulty_tier, difficulty_score,
+                      is_practice, hold, source_conflict, eligible
+               FROM questions
+               WHERE topic_id=? AND active=1 AND has_text=1
+               ORDER BY set_index ASC, q_num ASC
+               LIMIT ? OFFSET ?""",
+            (topic_id, limit, offset),
+        ).fetchall()
+        items = [
+            {
+                "id": r[0],
+                "set_index": r[1],
+                "q_num": r[2],
+                "set_title": r[3],
+                "difficulty": r[4],
+                "difficulty_score": float(r[5]),
+                "is_practice": bool(r[6]),
+                "hold": bool(r[7]),
+                "source_conflict": bool(r[8]),
+                "eligible": bool(r[9]),
+            }
+            for r in rows
+        ]
+        return {"topic_id": topic_id, "total": total, "offset": offset, "limit": limit, "items": items}
+    assets = _load_bank_assets()
+    all_q = [q for q in assets["questions"].values() if q["topic_id"] == topic_id and q["text"]]
+    all_q.sort(key=lambda x: (x["set_index"], x["q_num"]))
+    sliced = all_q[offset:offset + limit]
+    return {
+        "topic_id": topic_id,
+        "total": len(all_q),
+        "offset": offset,
+        "limit": limit,
+        "items": [
+            {
+                "id": q["id"],
+                "set_index": q["set_index"],
+                "q_num": q["q_num"],
+                "set_title": q["set_title"],
+                "difficulty": q["difficulty"],
+                "difficulty_score": q["difficulty_score"],
+                "is_practice": False,
+                "hold": q["hold"],
+                "source_conflict": q["source_conflict"],
+                "eligible": q["eligible"],
+            }
+            for q in sliced
+        ],
+    }
+
+
+def total_eligible_by_topic(db: sqlite3.Connection | None = None) -> list[int]:
+    if _use_db_source(db):
+        counts = [0] * len(TOPIC_NAMES)
+        for tid, cnt in db.execute(
+            "SELECT topic_id, COUNT(*) FROM questions WHERE is_custom=0 AND active=1 AND eligible=1 GROUP BY topic_id"
+        ).fetchall():
+            if 0 <= tid < len(counts):
+                counts[tid] = cnt
+        return counts
     assets = _load_bank_assets()
     return [len(assets["by_topic"].get(c, [])) for c in range(len(TOPIC_NAMES))]

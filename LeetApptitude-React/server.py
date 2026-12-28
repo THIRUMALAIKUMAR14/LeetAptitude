@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import logging
 import os
@@ -12,8 +13,10 @@ from pathlib import Path
 import firebase_admin
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from observability import log_http_request, new_request_id
 from firebase_admin import auth as firebase_auth, credentials as firebase_credentials
 from google.auth.exceptions import DefaultCredentialsError
 from google.auth.transport import requests as google_requests
@@ -38,16 +41,39 @@ from admin_security import (
 from migrations import run_migrations
 
 ROOT = Path(__file__).resolve().parent
+load_dotenv(ROOT / ".env", override=False)
+APP_ENV = os.getenv("APP_ENV", "local").strip().lower()
+IS_PROD = APP_ENV == "production"
 DB = os.environ.get("LEET_DB", str(ROOT / "accounts.sqlite3"))
-ADMIN = "thirumalaikumarc.9489@gmail.com"
+ADMIN = os.getenv("ADMIN_EMAIL", "").strip().lower()
+if not ADMIN:
+    if IS_PROD:
+        raise RuntimeError("ADMIN_EMAIL must be configured when APP_ENV=production.")
+    ADMIN = "thirumalaikumarc.9489@gmail.com"
+FIREBASE_CHECK_REVOKED = os.getenv("FIREBASE_CHECK_REVOKED", "0").strip() == "1"
 COOKIE = "leet_session"
 TTL = 7 * 86400
 LINK_TTL = 600
 RATE_WINDOW = 300
 RATE_MAX_ATTEMPTS = 5
-app = FastAPI()
+app = FastAPI(
+    docs_url=None if IS_PROD else "/docs",
+    redoc_url=None if IS_PROD else "/redoc",
+    openapi_url=None if IS_PROD else "/openapi.json",
+)
 
-load_dotenv(ROOT / ".env", override=False)
+# Optional strict CORS allowlist for split-origin deployments (e.g., Vercel frontend + API domain).
+_cors_origins = [o.strip() for o in os.getenv("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip() and o.strip() != "*"]
+if _cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-CSRF-Token", "X-Request-ID"],
+        expose_headers=["X-Request-ID"],
+    )
+
 FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "leetaptitude").strip() or "leetaptitude"
 
 
@@ -92,7 +118,10 @@ def db_path() -> str:
 
 
 def connect():
-    return sqlite3.connect(db_path(), timeout=10)
+    conn = sqlite3.connect(db_path(), timeout=10)
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 10000")
+    return conn
 
 
 def ensure_schema(db: sqlite3.Connection):
@@ -149,6 +178,9 @@ def ensure_schema(db: sqlite3.Connection):
         db.execute("ALTER TABLE users ADD COLUMN auth_provider TEXT NOT NULL DEFAULT ''")
     if "email_verified" not in user_cols:
         db.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0")
+    if "role" not in user_cols:
+        db.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'student'")
+    db.execute("UPDATE users SET role='admin' WHERE id IN (SELECT uid FROM administrators) AND role!='admin'")
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_firebase_uid ON users(firebase_uid) WHERE firebase_uid IS NOT NULL")
 
     link_info = {r[1]: r for r in db.execute("PRAGMA table_info(link_challenges)")}
@@ -200,6 +232,28 @@ def ensure_schema(db: sqlite3.Connection):
         CREATE TABLE IF NOT EXISTS mail_jobs(id TEXT PRIMARY KEY,recipient TEXT,subject TEXT,body TEXT,expires REAL,retry REAL DEFAULT 0,sent INTEGER DEFAULT 0);
         """)
     run_migrations(db)
+    # Phase 1a: Enable WAL mode once for file-backed SQLite databases and add missing hot-path indexes.
+    cur_path = db_path()
+    if cur_path and cur_path != ":memory:":
+        try:
+            mode = db.execute("PRAGMA journal_mode").fetchone()
+            if not mode or str(mode[0]).lower() != "wal":
+                db.execute("PRAGMA journal_mode = WAL")
+        except sqlite3.OperationalError:
+            pass
+    db.executescript("""
+        CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+        CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires);
+        CREATE INDEX IF NOT EXISTS idx_notifications_uid_read ON notifications(uid, read_at, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_feedback_uid ON feedback(uid, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_feedback_replies_fid ON feedback_replies(feedback_id, id ASC);
+        CREATE INDEX IF NOT EXISTS idx_battle_players_uid ON battle_players(uid, room_id);
+        CREATE INDEX IF NOT EXISTS idx_battle_results_winner ON battle_results(winner_uid);
+        CREATE INDEX IF NOT EXISTS idx_weekly_entries_uid ON weekly_entries(uid, week DESC);
+        CREATE INDEX IF NOT EXISTS idx_qa_uid_topic_cor_q ON question_attempts(uid, topic_id, is_correct, question_id);
+        CREATE INDEX IF NOT EXISTS idx_user_ach_uid_earned ON user_achievements(uid, earned_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_fire_days_uid_day ON fire_days(uid, day);
+    """)
 
 
 with closing(connect()) as _db, _db:
@@ -233,16 +287,29 @@ def issue_session(db, response, uid, email, name="", picture=""):
     if db.execute("SELECT 1 FROM users WHERE id=? AND status='suspended'", (uid,)).fetchone():
         raise HTTPException(403, "Account suspended. Contact your administrator.")
     token = secrets.token_urlsafe(32)
+    csrf_token = secrets.token_urlsafe(24)
     now = int(time.time())
+    https_only = os.getenv("LEET_HTTPS") == "1" or IS_PROD
     db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
-    db.execute("INSERT INTO sessions(token, user_id, expires) VALUES(?,?,?)", (token_hash(token), uid, now + TTL))
+    db.execute(
+        "INSERT INTO sessions(token, user_id, expires, created_at, last_activity, csrf_token) VALUES(?,?,?,?,?,?)",
+        (token_hash(token), uid, now + TTL, now, now, csrf_token),
+    )
     response.set_cookie(
         COOKIE,
         token,
         max_age=TTL,
         httponly=True,
         samesite="strict",
-        secure=os.getenv("LEET_HTTPS") == "1",
+        secure=https_only,
+    )
+    response.set_cookie(
+        CSRF_COOKIE,
+        csrf_token,
+        max_age=TTL,
+        httponly=False,
+        samesite="strict",
+        secure=https_only,
     )
     return {
         "id": uid,
@@ -321,7 +388,7 @@ def login(data: Credentials, request: Request, response: Response):
 def firebase_login(data: FirebaseAuthRequest, response: Response):
     try:
         try:
-            decoded = firebase_auth.verify_id_token(data.id_token, check_revoked=False, clock_skew_seconds=10)
+            decoded = firebase_auth.verify_id_token(data.id_token, check_revoked=FIREBASE_CHECK_REVOKED, clock_skew_seconds=10)
         except DefaultCredentialsError:
             decoded = google_id_token.verify_firebase_token(
                 data.id_token,
@@ -456,7 +523,11 @@ def firebase_link(data: FirebaseLinkRequest, request: Request, response: Respons
 
 
 @app.get("/api/me")
-def current_user(request: Request, touch: bool = True):
+def me_endpoint(request: Request, response: Response, touch: bool = True):
+    return current_user(request, touch=touch, response=response)
+
+
+def current_user(request: Request, touch: bool = True, response: Response | None = None):
     tok = request.cookies.get(COOKIE, "")
     if not tok:
         raise HTTPException(401, "Please log in.")
@@ -493,6 +564,19 @@ def current_user(request: Request, touch: bool = True):
                 new_exp = min(new_exp, abs_expires)
             db.execute("UPDATE sessions SET last_activity=?, expires=? WHERE token=?", (now, new_exp, tok_h))
             expires = new_exp
+
+        # Phase 1d: Backfill CSRF token for pre-Phase-1 sessions without logging users out.
+        if not csrf_tok and response is not None:
+            csrf_tok = secrets.token_urlsafe(24)
+            db.execute("UPDATE sessions SET csrf_token=? WHERE token=?", (csrf_tok, tok_h))
+            response.set_cookie(
+                CSRF_COOKIE,
+                csrf_tok,
+                max_age=ADMIN_ABSOLUTE_TTL if is_admin else TTL,
+                httponly=False,
+                samesite="strict",
+                secure=os.getenv("LEET_HTTPS") == "1" or IS_PROD,
+            )
 
     res = {
         "id": uid,
@@ -597,12 +681,14 @@ def send_feedback(data: FeedbackMessage, request: Request):
 
 
 @app.get("/api/feedback/mine")
-def my_feedback(request: Request):
+def my_feedback(request: Request, limit: int = 100, offset: int = 0):
     uid = current_user(request)["id"]
+    lim = max(1, min(limit, 200))
+    off = max(0, offset)
     with closing(connect()) as db:
         threads = db.execute(
-            "SELECT id, message, delivered, COALESCE(category, 'General Suggestion'), COALESCE(status, 'open') FROM feedback WHERE uid=? ORDER BY id DESC",
-            (uid,),
+            "SELECT id, message, delivered, COALESCE(category, 'General Suggestion'), COALESCE(status, 'open') FROM feedback WHERE uid=? ORDER BY id DESC LIMIT ? OFFSET ?",
+            (uid, lim, off),
         ).fetchall()
         result = []
         for fid, msg, ts, cat, st in threads:
@@ -622,13 +708,16 @@ def my_feedback(request: Request):
 
 
 @app.get("/api/admin/feedback")
-def inbox(request: Request):
+def inbox(request: Request, limit: int = 100, offset: int = 0):
     get_admin_user(request)
+    lim = max(1, min(limit, 200))
+    off = max(0, offset)
     with closing(connect()) as db:
         rows = db.execute(
             """SELECT users.name, email, message, delivered, feedback.id,
                       COALESCE(feedback.category, 'General Suggestion'), COALESCE(feedback.status, 'open')
-               FROM feedback JOIN users ON users.id=feedback.uid ORDER BY feedback.id DESC"""
+               FROM feedback JOIN users ON users.id=feedback.uid ORDER BY feedback.id DESC LIMIT ? OFFSET ?""",
+            (lim, off),
         ).fetchall()
         result = []
         for name, email, msg, ts, fid, cat, st in rows:
@@ -766,7 +855,18 @@ def logout(request: Request, response: Response):
 
 @app.get("/api/solutions/{chapter}")
 def solutions(chapter: int, request: Request):
-    current_user(request)
+    user = current_user(request)
+    if os.getenv("LEET_DEPRECATE_BULK_SOLUTIONS", "1") == "1":
+        raise HTTPException(
+            410,
+            "Bulk chapter solutions have been deprecated. Use POST /api/learn/{question_id}/reveal for single-question study.",
+        )
+    from ai.routes import check_active_assessment_block
+
+    with closing(connect()) as db, db:
+        blocked = check_active_assessment_block(db, user["id"], source="learn")
+        if blocked:
+            raise HTTPException(403, blocked)
     path = ROOT / "data" / f"{chapter}.json"
     if not path.is_file():
         raise HTTPException(404, "Topic unavailable.")
@@ -779,17 +879,148 @@ async def unhandled_api_error(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": "An unexpected server error occurred."})
 
 
+_CSP_REPORT_ONLY = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com data:; "
+    "img-src 'self' data: blob: https://lh3.googleusercontent.com https://*.googleusercontent.com; "
+    "connect-src 'self' ws: wss: https://identitytoolkit.googleapis.com https://securetoken.googleapis.com "
+    "https://firebase.googleapis.com https://firebaseinstallations.googleapis.com https://www.googleapis.com; "
+    "frame-src 'self' https://leetaptitude.firebaseapp.com https://accounts.google.com; "
+    "object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+)
+_GZIP_SENSITIVE_PREFIXES = (
+    "/api/login",
+    "/api/logout",
+    "/api/auth/",
+    "/api/me",
+    "/api/admin/mfa/",
+    "/api/admin/passkeys/",
+    "/api/admin/security/",
+    "/api/certificates/",
+)
+_GZIP_SAFE_CTYPES = (
+    "application/javascript",
+    "text/javascript",
+    "text/css",
+    "image/svg+xml",
+)
+
+
+def _should_gzip_response(request: Request, response: Response) -> bool:
+    if request.method != "GET":
+        return False
+    if "gzip" not in request.headers.get("accept-encoding", "").lower():
+        return False
+    if "range" in request.headers or "content-encoding" in response.headers:
+        return False
+    if response.status_code != 200:
+        return False
+    path = request.url.path
+    if path.startswith(_GZIP_SENSITIVE_PREFIXES):
+        return False
+    ctype = response.headers.get("content-type", "").split(";")[0].strip().lower()
+    if ctype in _GZIP_SAFE_CTYPES:
+        return True
+    if path.startswith("/api/solutions/") and ctype == "application/json":
+        return True
+    return False
+
+
+_CSRF_EXEMPT_PREFIXES = (
+    "/api/login",
+    "/api/logout",
+    "/api/auth/",
+    "/api/admin/",
+)
+
+
 @app.middleware("http")
 async def protect(request, call_next):
+    req_id = new_request_id(request.headers.get("x-request-id"))
+    t_start = time.perf_counter()
     if request.url.path.startswith("/assets/campus-"):
         try:
             current_user(request)
         except HTTPException:
-            return Response(status_code=401)
+            res = Response(status_code=401)
+            res.headers["X-Request-ID"] = req_id
+            log_http_request(request_id=req_id, method=request.method, path=request.url.path, status_code=401, duration_ms=(time.perf_counter() - t_start) * 1000)
+            return res
+
+    # Phase 1d / Stage B2: Enforce student CSRF by default (verified all frontend callers send X-CSRF-Token).
+    if (
+        os.getenv("LEET_ENFORCE_STUDENT_CSRF", "1") == "1"
+        and request.method not in ("GET", "HEAD", "OPTIONS")
+        and request.url.path.startswith("/api/")
+        and not request.url.path.startswith(_CSRF_EXEMPT_PREFIXES)
+        and request.cookies.get(COOKIE)
+    ):
+        tok_h = token_hash(request.cookies.get(COOKIE, ""))
+        with closing(connect()) as db:
+            row = db.execute(
+                "SELECT csrf_token FROM sessions WHERE token=?",
+                (tok_h,),
+            ).fetchone()
+        session_csrf = (row[0] if row else "") or ""
+        try:
+            verify_admin_csrf(request, session_csrf)
+        except HTTPException as exc:
+            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
     response = await call_next(request)
+
+    if _should_gzip_response(request, response):
+        chunks = []
+        async for chunk in response.body_iterator:
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+        if len(raw) >= 1024:
+            compressed = gzip.compress(raw, compresslevel=5)
+            headers = dict(response.headers)
+            headers.pop("content-length", None)
+            headers["content-encoding"] = "gzip"
+            headers["vary"] = "Accept-Encoding"
+            response = Response(
+                content=compressed,
+                status_code=response.status_code,
+                headers=headers,
+                media_type=response.media_type,
+            )
+        else:
+            response = Response(
+                content=raw,
+                status_code=response.status_code,
+                headers=dict(response.headers),
+                media_type=response.media_type,
+            )
+
     if request.url.path.startswith(("/api/", "/assets/campus-")):
         response.headers["Cache-Control"] = "private, no-store, no-cache, must-revalidate"
         response.headers["Pragma"] = "no-cache"
+    elif response.headers.get("content-type", "").startswith("text/html"):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+
+    # Phase 1b: Baseline security headers (CSP in Report-Only until browser-verified).
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if os.getenv("LEET_ENFORCE_CSP", "0") == "1":
+        response.headers.setdefault("Content-Security-Policy", _CSP_REPORT_ONLY)
+    else:
+        response.headers.setdefault("Content-Security-Policy-Report-Only", _CSP_REPORT_ONLY)
+    if os.getenv("LEET_HTTPS") == "1" or IS_PROD:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    response.headers["X-Request-ID"] = req_id
+    log_http_request(
+        request_id=req_id,
+        method=request.method,
+        path=request.url.path,
+        status_code=response.status_code,
+        duration_ms=(time.perf_counter() - t_start) * 1000,
+    )
     return response
 
 
@@ -819,6 +1050,28 @@ install_admin_ai_routes(app, connect, get_admin_user)
 
 from admin_dashboard import install_admin_dashboard
 install_admin_dashboard(app, connect, get_admin_user, db_path)
+
+from questions_api import install_questions_api
+install_questions_api(app, connect, current_user)
+
+from mock_engine import install_mock_engine
+install_mock_engine(app, connect, current_user)
+
+
+@app.get("/healthz")
+def healthz():
+    return {"status": "ok"}
+
+
+@app.get("/readyz")
+def readyz():
+    try:
+        with closing(connect()) as db:
+            db.execute("SELECT 1").fetchone()
+            mig_ver = db.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()[0]
+        return {"status": "ready", "migration_version": int(mig_ver)}
+    except Exception:
+        return JSONResponse(status_code=503, content={"status": "not_ready"})
 
 
 @app.get("/api/health")

@@ -16,7 +16,11 @@ from pydantic import BaseModel, Field
 from game import INDIA, KEYS
 
 CHOICES=json.loads(Path(__file__).with_name("choices.json").read_text())
-ADMIN = 'thirumalaikumarc.9489@gmail.com'
+ADMIN = os.getenv('ADMIN_EMAIL', '').strip().lower()
+if not ADMIN:
+    if os.getenv('APP_ENV', 'local').strip().lower() == 'production':
+        raise RuntimeError('ADMIN_EMAIL must be configured when APP_ENV=production.')
+    ADMIN = 'thirumalaikumarc.9489@gmail.com'
 BADGES = ['Gold', 'Silver', 'Bronze']
 
 def now():
@@ -91,21 +95,47 @@ def install_weekly(app,connect,user):
         live=start<=clock<end
         with closing(connect()) as db,db:
             items=paper(db,week) if live else []
+            live_questions=[]
+            if live and items:
+                from question_bank import get_question
+                for qid in items:
+                    qd=get_question(qid,db=db,include_answer=False)
+                    if qd:
+                        for forbidden in ('correct_answer','solution','solution_text','book_solution','book_page'):
+                            qd.pop(forbidden,None)
+                        live_questions.append(qd)
             row=db.execute('select answers,score,finished from weekly_entries where week=? and uid=?',(week,uid)).fetchone()
             cutoff=week if clock>=end else (start.date()-timedelta(days=7)).isoformat()
             history=[];board=[];participated=set()
-            for w,player,score,rank in db.execute("""select week,uid,score,dense_rank() over(partition by week order by score desc)
-                from weekly_entries where week<=? and answers!='{}' order by week desc,score desc,uid""",(cutoff,)):
+            for w,player,score,rank,uname,pub,anon,alias in db.execute("""
+                SELECT we.week, we.uid, we.score,
+                       dense_rank() OVER (PARTITION BY we.week ORDER BY we.score DESC),
+                       COALESCE(u.name, ''),
+                       COALESCE(up.public_profile, 1),
+                       COALESCE(up.anonymous_leaderboard, 0),
+                       COALESCE(up.anonymous_alias, '')
+                FROM weekly_entries we
+                LEFT JOIN users u ON u.id = we.uid
+                LEFT JOIN user_profiles up ON up.uid = we.uid
+                WHERE we.week <= ? AND we.answers != '{}'
+                ORDER BY we.week DESC, we.score DESC, we.uid
+            """, (cutoff,)):
                 badge=BADGES[rank-1] if rank<=3 else None
                 if player==uid:
                     history.append(dict(week=w,score=score,rank=rank,badge=badge));participated.add(w)
-                if rank<=3 and w==cutoff:board.append(dict(player=f'Student {player}',score=score,badge=badge))
+                if rank<=3 and w==cutoff:
+                    if anon or not pub:
+                        display = alias.strip() or f'Scholar #{player}'
+                    else:
+                        display = uname.strip() or f'Student {player}'
+                    board.append(dict(player=display,score=score,badge=badge))
             if row and json.loads(row[0]):participated.add(week)
             day=start.date()
             if week not in participated and clock<end:day-=timedelta(days=7)
             streak=0
             while day.isoformat() in participated:streak+=1;day-=timedelta(days=7)
         return dict(week=week,start=start.timestamp(),end=end.timestamp(),live=live,closed=clock>=end,items=items,
+                    questions=live_questions,
                     answers=json.loads(row[0]) if row else {},finished=bool(row and row[2]),score=row[1] if row and (row[2] or clock>=end) else None,
                     history=history,board=board,boardWeek=cutoff,streak=streak)
     @app.post('/api/weekly')

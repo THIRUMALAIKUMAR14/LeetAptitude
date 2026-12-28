@@ -1,6 +1,6 @@
 import {Feedback,Inbox} from './feedback';
 import {SecurityCenter} from './SecurityCenter';
-import {adminApi} from './webauthn';
+import {adminApi, getCookie} from './webauthn';
 import {Weekly} from './weekly';
 import {Game,Planet,TopicIcon,qid} from './game';
 import {TopNav,ProfilePage} from './profile';
@@ -13,7 +13,8 @@ import {
   Briefcase, Compass, Flag, Home as HomeIcon, MessageSquare, Search, Settings,
   Swords, Timer, Trophy, User
 } from 'lucide-react';
-import {BOOK,CHARTS,FORM,VIDEOS,topics} from './bank';
+import {FORM,VIDEOS,topics} from './topicsMeta';
+import {sanitizeSvg} from './utils/sanitize';
 import {AptiAIPanel} from './components/AptiAIPanel';
 import {ReportQuestionModal, SkeletonBlock, ToastStack, apiJson} from './components/SharedUI';
 
@@ -27,23 +28,46 @@ const SettingsPage = React.lazy(() => import('./pages/SettingsPage'));
 const VerifyCertificatePage = React.lazy(() => import('./pages/VerifyCertificatePage'));
 const AdminDashboard = React.lazy(() => import('./pages/AdminDashboard'));
 
-const solutions=new Map();
+const reveals=new Map();
 function Worked({r}){
+ const qId=r.id||qid(r);
  const [record,setRecord]=useState(null);
- useEffect(()=>{let live=true;setRecord(null);
- if(!solutions.has(r.c))solutions.set(r.c,fetch('/api/solutions/'+r.c).then(res=>{if(!res.ok)throw Error();return res.json()}).catch(e=>{solutions.delete(r.c);throw e}));
- solutions.get(r.c).then(data=>{if(live)setRecord(data[r.s+'-'+r.n])}).catch(()=>{});
- return ()=>{live=false}},[r]);
- const source=record&&!r.d.sourceConflict&&record[1].length;
- const lines=source?record[1]:[r.d.solution];
- return <div className="work working"><h3>Worked answer</h3>{!!source&&<small className="sub">Book solution · p. {record[0]}</small>}{lines.map((line,i)=><p key={i}>{line}</p>)}<strong>Answer · {r.key} — {r.d.options[r.key]}</strong></div>
+ const [err,setErr]=useState('');
+ useEffect(()=>{
+  let live=true;setRecord(null);setErr('');
+  if(!reveals.has(qId)){
+   const headers={'Content-Type':'application/json'};
+   const csrf=getCookie('leet_csrf');if(csrf)headers['X-CSRF-Token']=csrf;
+   reveals.set(qId,fetch('/api/learn/'+encodeURIComponent(qId)+'/reveal',{method:'POST',headers}).then(async res=>{
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok){
+     reveals.delete(qId);
+     throw Error(typeof data.detail==='string'?data.detail:(res.status===429?'Too many reveals. Please wait a moment.':res.status===403?'Solution reveal is blocked during an active assessment.':'Could not load worked answer.'));
+    }
+    return data;
+   }));
+  }
+  reveals.get(qId).then(data=>{if(live)setRecord(data)}).catch(e=>{if(live)setErr(e.message||'Could not load worked answer.')});
+  return ()=>{live=false};
+ },[qId]);
+ if(err)return <div className="work working"><p className="warn" role="alert">{err}</p></div>;
+ if(!record)return <div className="work working"><p className="sub">Loading worked answer…</p></div>;
+ const bookLines=(!record.source_conflict&&Array.isArray(record.book_solution)&&record.book_solution.length)?record.book_solution:null;
+ const lines=bookLines||(record.solution?[record.solution]:['Worked solution unavailable for this question.']);
+ const ansKey=record.correct_answer;
+ const opts=r.options||r.d?.options||{};
+ return <div className="work working"><h3>Worked answer</h3>{!!bookLines&&record.book_page&&<small className="sub">Book solution · p. {record.book_page}</small>}{lines.map((line,i)=><p key={i}>{line}</p>)}{ansKey&&<strong>Answer · {ansKey} — {opts[ansKey]||''}</strong>}</div>
 }
 
 function Question({r,pick}){
- return <>{r.d.hold&&<p className="warn">Source transcription needs checking. Study only.</p>}{r.d.context&&<Chart r={r}/>}<p className="q">{r.d.text}</p><div className="answers">{Object.entries(r.d.options).sort().map(([k,v])=><button key={k} className="opt" data-action={'pick:'+k} aria-pressed={pick===k}><b>{k}</b> <span>{v}</span></button>)}</div></>
+ const text=r.text??r.d?.text??'';
+ const options=r.options||r.d?.options||{};
+ const hold=r.hold??r.d?.hold??false;
+ const chartSvg=r.chart_svg??null;
+ return <>{hold&&<p className="warn">Source transcription needs checking. Study only.</p>}{chartSvg&&<Chart svg={chartSvg}/>}<p className="q">{text}</p><div className="answers">{Object.entries(options).sort().map(([k,v])=><button key={k} className="opt" data-action={'pick:'+k} aria-pressed={pick===k}><b>{k}</b> <span>{v}</span></button>)}</div></>
 }
 
-function Chart({r}){return <div className="chart" dangerouslySetInnerHTML={{__html:CHARTS[r.d.context]}}/>}
+function Chart({svg}){return <div className="chart" dangerouslySetInnerHTML={{__html:sanitizeSvg(svg)}}/>}
 function Button({children,cmd,cls='btn'}){return <button className={cls} data-action={cmd}>{children}</button>}
 function Back({topics:toTopics=false}){return <Button cls="back" cmd={toTopics?'go:learn':'go:home'}><ArrowLeft size={16} strokeWidth={1.75}/> {toTopics?'All topics':'Home'}</Button>}
 
@@ -159,8 +183,10 @@ function Home({user}){
  );
 }
 
-function Learn({c,i,items,pick,shown,learnStatus,learnBusy,onBookmark,onReport,onAskAI}){
- const r=items[i],t=topics[c],v=VIDEOS[c],scoreable=!r.d.sourceConflict&&!r.d.hold,id=qid(r);
+function Learn({c,i,items,qData,qLoading,qError,pick,shown,learnStatus,learnBusy,onBookmark,onReport,onAskAI}){
+ const meta=items[i],t=topics[c],v=VIDEOS[c];
+ const scoreable=meta?!meta.source_conflict&&!meta.hold:false;
+ const id=meta?.id||'';
  return (
   <>
    <Back topics/>
@@ -185,22 +211,24 @@ function Learn({c,i,items,pick,shown,learnStatus,learnBusy,onBookmark,onReport,o
 
    <section className="sheet">
     <div className="row spread">
-     <b>{label(r)}</b>
+     <b>{meta?label(meta):t[0]}</b>
      <label className="row" style={{gap:8}}>
       <span className="sub">Jump to</span>
-      <select className="field" style={{width:'auto'}} id="jump" defaultValue={i}>{items.map((q,j)=><option key={j} value={j}>Set {q.s+1} · Q{q.n}</option>)}</select>
+      <select className="field" style={{width:'auto'}} id="jump" defaultValue={i}>{items.map((q,j)=><option key={q.id} value={j}>Set {q.set_index+1} · Q{q.q_num}</option>)}</select>
      </label>
     </div>
-    <Question r={r} pick={pick}/>
+    {qLoading&&<p className="sub" style={{margin:'14px 0'}}>Loading question…</p>}
+    {qError&&<p className="warn" role="alert" style={{margin:'14px 0'}}>{qError}</p>}
+    {!qLoading&&!qError&&qData&&<Question r={qData} pick={pick}/>}
     <div className="row" style={{flexWrap:'wrap',gap:8}}>
-     {scoreable&&<button className="btn primary" disabled={!pick||learnBusy} data-action="learn-submit">Submit answer</button>}
-     {!shown&&<Button cmd="reveal">Show worked answer</Button>}
-     <button type="button" className="btn" onClick={()=>onBookmark(id)}><Bookmark size={15}/> Bookmark</button>
-     <button type="button" className="btn" onClick={()=>onAskAI(id,pick)}><Bot size={15}/> AptiAI</button>
-     <button type="button" className="btn" onClick={()=>onReport(id)}><Flag size={15}/> Report</button>
+     {scoreable&&<button className="btn primary" disabled={!pick||learnBusy||!qData} data-action="learn-submit">Submit answer</button>}
+     {!shown&&qData&&<Button cmd="reveal">Show worked answer</Button>}
+     {id&&<button type="button" className="btn" onClick={()=>onBookmark(id)}><Bookmark size={15}/> Bookmark</button>}
+     {id&&<button type="button" className="btn" onClick={()=>onAskAI(id,pick)}><Bot size={15}/> AptiAI</button>}
+     {id&&<button type="button" className="btn" onClick={()=>onReport(id)}><Flag size={15}/> Report</button>}
     </div>
     {learnStatus&&<p role="status" className={learnStatus.ok?'good':'warn'} style={{marginTop:10}}>{learnStatus.text}</p>}
-    {shown&&<Worked r={r}/>}
+    {shown&&qData&&<Worked r={qData}/>}
     <div className="row space">
      {i>0&&<Button cmd={'go:learn/'+c+'/'+(i-1)}>← Previous</Button>}
      {i+1<items.length&&<Button cmd={'go:learn/'+c+'/'+(i+1)}>Next →</Button>}
@@ -210,7 +238,12 @@ function Learn({c,i,items,pick,shown,learnStatus,learnBusy,onBookmark,onReport,o
  );
 }
 
-function label(r){return topics[r.c][0]+' · Set '+(r.s+1)+' · Q'+r.n}
+function label(r){
+ const tid=r.topic_id??r.c;
+ const si=r.set_index??r.s??0;
+ const qn=r.q_num??r.n??0;
+ return (topics[tid]?.[0]||r.topic_name||'')+' · Set '+(si+1)+' · Q'+qn;
+}
 
 function Browse({mode,chosen,level}){
  const learn=mode==='learn';
@@ -282,9 +315,18 @@ function Attempt({s}){
 }
 
 function Results({s}){
+ const reviewMap=new Map((s.receipt?.review||[]).map(x=>[x.id,x]));
  const wrong=[],stats=new Map();
- s.items.forEach((r,i)=>{const tally=stats.get(r.c)||[0,0];tally[1]++;if(s.answers[i]!==r.key){wrong.push(i);tally[0]++}stats.set(r.c,tally)});
- const score=s.items.length-wrong.length,rate=score/s.items.length,pct=Math.round(rate*100);
+ s.items.forEach((r,i)=>{
+  const tid=r.topic_id??r.c;
+  const tally=stats.get(tid)||[0,0];
+  tally[1]++;
+  const rev=reviewMap.get(r.id);
+  const ok=rev?Boolean(rev.correct):false;
+  if(s.receipt&&!ok){wrong.push(i);tally[0]++;}
+  stats.set(tid,tally);
+ });
+ const score=s.receipt?.score??0,rate=s.items.length?score/s.items.length:0,pct=Math.round(rate*100);
  const circ=2*Math.PI*48,offset=circ*(1-rate);
  const message=rate===1?'Every answer correct. Try another topic mix to check your range.':rate>=.7?'You have a strong base. Work through the missed questions to turn it into consistency.':score?'You already have some methods working. Pick one missed topic below and build from there.':'Start with the first worked answer below. Solve it again on your own, then try the next one.';
 
@@ -313,27 +355,27 @@ function Results({s}){
       <span className="score-ring-val num">{pct}%</span>
      </div>
      <div>
-      <div className="iridescent-big num">{score} / {s.items.length}</div>
-      <p style={{maxWidth:520}}>{message}</p>
+      <div className="iridescent-big num">{s.receipt?`${score} / ${s.items.length}`:`… / ${s.items.length}`}</div>
+      <p style={{maxWidth:520}}>{s.receipt?message:'Scoring your answers securely on the server…'}</p>
      </div>
     </div>
 
     <div className="space">
      {[...stats].sort((a,b)=>b[1][0]-a[1][0]).map(([c,[errors,n]])=>(
-      <p key={c}><b>{topics[c][0]}</b> · <span className="num">{n-errors}/{n} correct</span>{errors>0&&<><br/><span className="sub">Revision tip · {FORM[c].at(-1)}</span></>}</p>
+      <p key={c}><b>{topics[c][0]}</b> · <span className="num">{s.receipt?`${n-errors}/${n} correct`:`${n} questions`}</span>{errors>0&&<><br/><span className="sub">Revision tip · {FORM[c].at(-1)}</span></>}</p>
      ))}
     </div>
    </section>
 
-   {wrong.length>0&&(
+   {s.receipt&&wrong.length>0&&(
     <section className="sheet">
      <h2>Review {wrong.length} missed question{wrong.length===1?'':'s'}</h2>
-     {wrong.map((i,j)=>{const r=s.items[i];return (
-      <details key={i} open={j===0}>
-       <summary>Question {i+1} · {topics[r.c][0]}</summary>
-       <p>{r.d.text}</p>
-       {r.d.context&&<Chart r={r}/>}
-       <p className="sub">Your choice · {s.answers[i]||'Unanswered'} — {r.d.options[s.answers[i]]}</p>
+     {wrong.map((i,j)=>{const r=s.items[i];const tid=r.topic_id??r.c;const opts=r.options||r.d?.options||{};return (
+      <details key={r.id||i} open={j===0}>
+       <summary>Question {i+1} · {topics[tid][0]}</summary>
+       <p>{r.text??r.d?.text??''}</p>
+       {r.chart_svg&&<Chart svg={r.chart_svg}/>}
+       <p className="sub">Your choice · {s.answers[i]||'Unanswered'} — {opts[s.answers[i]]||''}</p>
        <Worked r={r}/>
       </details>
      )})}
@@ -550,11 +592,14 @@ function initialize(app,user,logout,setView,ui){
  }
 
  async function submitLearn(){
-  const [,a,b]=route().split('/'),r=chapters[+a]?.[+b];
-  if(!r||!learnPick||learnBusy)return;
+  const [,a,b]=route().split('/');
+  const meta=topicLists.get(+a)?.[+b];
+  if(!meta||!learnPick||learnBusy)return;
   learnBusy=true;learnStatus=null;render();
   try{
-   const res=await fetch('/api/learn/solve',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:qid(r),answer:learnPick})});
+   const headers={'Content-Type':'application/json'};
+   const csrf=getCookie('leet_csrf');if(csrf)headers['X-CSRF-Token']=csrf;
+   const res=await fetch('/api/learn/solve',{method:'POST',headers,body:JSON.stringify({id:meta.id,answer:learnPick})});
    const data=await res.json();
    if(!res.ok)throw Error(typeof data.detail==='string'?data.detail:'Could not check answer.');
    if(game)game={...game,learn_solved:data.learn_solved};
@@ -564,10 +609,16 @@ function initialize(app,user,logout,setView,ui){
  }
 
  async function refresh(){
-  const res=await fetch('/api/game');if(!res.ok)throw Error();
-  const state=await res.json();state.counts={};
+  const [gameRes,topicsRes]=await Promise.all([fetch('/api/game'),fetch('/api/topics')]);
+  if(!gameRes.ok)throw Error();
+  const state=await gameRes.json();state.counts={};
   for(const id of state.solved){const c=id.split('-')[0];state.counts[c]=(state.counts[c]||0)+1}
-  state.totals=chapters.map(items=>items.filter(r=>!r.d.sourceConflict&&!r.d.hold).length);
+  if(topicsRes.ok){
+   const td=await topicsRes.json();
+   state.totals=(td.items||[]).map(t=>t.eligible_count||0);
+  }else{
+   state.totals=topics.map(()=>0);
+  }
   game=state;render()
  }
 
@@ -577,21 +628,117 @@ function initialize(app,user,logout,setView,ui){
   const body=localStorage.getItem(outbox+id);if(!body)return;
   pending.add(id);
   try{
-   const res=await fetch('/api/game/run',{method:'POST',headers:{'Content-Type':'application/json'},body});
+   const headers={'Content-Type':'application/json'};
+   const csrf=getCookie('leet_csrf');if(csrf)headers['X-CSRF-Token']=csrf;
+   const res=await fetch('/api/game/run',{method:'POST',headers,body});
    if(!res.ok)throw Error();
-   const receipt=await res.json();if(session?.id===id)session.receipt=receipt;
+   const receipt=await res.json();if(session?.id===id){session.receipt=receipt;session.saveError=false;}
    localStorage.removeItem(outbox+id);await refresh()
   }catch{if(session?.id===id)session.saveError=true;render()}
   finally{pending.delete(id)}
  }
 
  function submit(){
+  if(!session||session.finished)return;
   session.finished=true;
-  const body={id:session.id,level,mode:'mock',topics:session.topics,ids:session.items.map(qid),answers:session.answers};
-  localStorage.setItem(outbox+session.id,JSON.stringify(body));sync(session.id)
+  const sid=session.id;
+  if(session.serverAuthoritative){
+   const headers={'Content-Type':'application/json'};
+   const csrf=getCookie('leet_csrf');if(csrf)headers['X-CSRF-Token']=csrf;
+   fetch('/api/mock/'+encodeURIComponent(sid)+'/submit',{method:'POST',headers})
+    .then(async res=>{
+     const data=await res.json().catch(()=>({}));
+     if(!res.ok)throw Error(typeof data.detail==='string'?data.detail:'Could not submit mock test.');
+     return data;
+    })
+    .then(receipt=>{
+     if(session?.id===sid){
+      session.receipt=receipt;
+      session.saveError=false;
+      // Align local answers array with authoritative server receipt
+      if(Array.isArray(receipt.review)){
+       session.answers=receipt.review.map(x=>x.selected_answer||'');
+      }
+     }
+     refresh().catch(()=>{});
+     render();
+    })
+    .catch(()=>{
+     if(session?.id===sid)session.saveError=true;
+     render();
+    });
+   return;
+  }
+  const body={id:sid,level,mode:'mock',topics:session.topics,ids:session.items.map(r=>r.id),answers:session.answers};
+  localStorage.setItem(outbox+sid,JSON.stringify(body));sync(sid)
+ }
+
+ function saveServerAnswer(qId,answer){
+  if(!session?.serverAuthoritative||!session.id||!qId||!answer)return;
+  const sid=session.id;
+  const headers={'Content-Type':'application/json'};
+  const csrf=getCookie('leet_csrf');if(csrf)headers['X-CSRF-Token']=csrf;
+  fetch('/api/mock/'+encodeURIComponent(sid)+'/answer',{
+   method:'POST',
+   headers,
+   body:JSON.stringify({question_id:qId,answer}),
+  }).then(async res=>{
+   if(res.status===409){
+    submit();
+    render();
+    return;
+   }
+   if(res.ok){
+    const d=await res.json().catch(()=>null);
+    if(d&&d.remaining_seconds!==null&&d.remaining_seconds!==undefined&&session?.id===sid){
+     session.deadline=Date.now()+d.remaining_seconds*1000;
+    }
+   }
+  }).catch(()=>{});
  }
 
  function makeId(){return '10000000-1000-4000-8000-100000000000'.replace(/[018]/g,c=>(c^crypto.getRandomValues(new Uint8Array(1))[0]&15>>c/4).toString(16))}
+
+ const topicLists=new Map();
+ const topicListPending=new Set();
+ const questionCache=new Map();
+ const questionPending=new Set();
+ let currentQError='';
+
+ function ensureTopicList(c){
+  if(topicLists.has(c)||topicListPending.has(c))return;
+  topicListPending.add(c);
+  fetch('/api/topics/'+c+'/questions?limit=500').then(async res=>{
+   if(!res.ok)throw Error('Could not load topic questions.');
+   return res.json();
+  }).then(data=>{
+   topicLists.set(c,data.items||[]);
+  }).catch(()=>{
+   topicLists.set(c,[]);
+  }).finally(()=>{
+   topicListPending.delete(c);
+   render();
+  });
+ }
+
+ function ensureQuestion(qId){
+  if(!qId||questionCache.has(qId)||questionPending.has(qId))return;
+  questionPending.add(qId);
+  currentQError='';
+  fetch('/api/questions/'+encodeURIComponent(qId)).then(async res=>{
+   const data=await res.json().catch(()=>({}));
+   if(!res.ok)throw Error(typeof data.detail==='string'?data.detail:'Could not load question.');
+   return data;
+  }).then(data=>{
+   questionCache.set(qId,data);
+   currentQError='';
+  }).catch(e=>{
+   currentQError=e.message||'Could not load question.';
+  }).finally(()=>{
+   questionPending.delete(qId);
+   render();
+  });
+ }
 
  function render(){
   const rawRoute=route().split('?')[0];
@@ -612,7 +759,7 @@ function initialize(app,user,logout,setView,ui){
    page=<ProfilePage user={user} weekly={weeklyData} weeklyLoading={weeklyLoading} weeklyError={weeklyError} onRetryWeekly={loadWeekly} onNotify={ui.notify}/>;
   }
   else if(mode==='roadmap')page=<RoadmapPage/>;
-  else if(mode==='weekly')page=<Weekly lookup={lookup}/>;
+  else if(mode==='weekly')page=<Weekly/>;
   else if(mode==='battle')page=<BattlePage user={user} onNotify={ui.notify}/>;
   else if(mode==='leaderboard')page=<LeaderboardPage/>;
   else if(mode==='companies')page=<CompaniesPage onNotify={ui.notify}/>;
@@ -622,8 +769,16 @@ function initialize(app,user,logout,setView,ui){
   else if(mode==='settings')page=<SettingsPage onNotify={ui.notify}/>;
   else if(['mock','learn'].includes(mode)&&a===undefined){
    if(chooser!==mode){chosen.clear();chooser=mode}page=<Browse key={mode} mode={mode} chosen={chosen} level={level}/>;
-  }else if(mode==='learn'&&chapters[+a]?.[+b])page=<Learn key={a+'/'+b} c={+a} i={+b} items={chapters[+a]} pick={learnPick} shown={shown} learnStatus={learnStatus} learnBusy={learnBusy} onBookmark={bookmarkQ} onReport={ui.openReport} onAskAI={ui.openAI}/>;
-  else if(a==='session'&&mode===session?.mode)page=session.finished?<Results s={session}/>:<Attempt s={session}/>;
+  }else if(mode==='learn'&&a!==undefined&&b!==undefined&&topics[+a]){
+   const c=+a,idx=Math.max(0,+b||0);
+   ensureTopicList(c);
+   const items=topicLists.get(c)||[];
+   const meta=items[idx]||null;
+   if(meta)ensureQuestion(meta.id);
+   const qData=meta?questionCache.get(meta.id)||null:null;
+   const qLoading=!topicLists.has(c)||(meta&&!qData&&!currentQError);
+   page=<Learn key={a+'/'+b} c={c} i={idx} items={items} qData={qData} qLoading={qLoading} qError={currentQError} pick={learnPick} shown={shown} learnStatus={learnStatus} learnBusy={learnBusy} onBookmark={bookmarkQ} onReport={ui.openReport} onAskAI={ui.openAI}/>;
+  }else if(a==='session'&&mode===session?.mode)page=session.finished?<Results s={session}/>:<Attempt s={session}/>;
   else{if(location.hash!=='#home')history.replaceState(null,'','#home');page=<Home user={user}/>;}
 
   const onHome=!user.admin&&rawRoute==='home';
@@ -639,38 +794,96 @@ function initialize(app,user,logout,setView,ui){
    page:(
     <Game.Provider value={game}>
      {page}
-     {onHome&&fireOpen&&<FireModal lookup={lookup} onSolvedChange={updateFire} onClose={closeFire}/>}
+     {onHome&&fireOpen&&<FireModal onSolvedChange={updateFire} onClose={closeFire}/>}
     </Game.Provider>
    ),
   }));
   capacity();
  }
 
- const chapters=BOOK.map((ch,c)=>ch.sets.flatMap((set,s)=>set.questions.filter(q=>q.at(-1).text).map(q=>({c,s,n:q[0],key:q[2],d:q.at(-1)}))));
- const lookup=new Map(chapters.flat().map(r=>[qid(r),r]));
- chapters.forEach(items=>{const k=Math.round(items.length*.6);items.forEach((r,i)=>r.practice=Math.round((i+1)*k/items.length)>Math.round(i*k/items.length))});
- let session=null,learnPick="",chosen=new Set(),chooser="",shown=false,learnStatus=null,learnBusy=false;
+ let session=null,learnPick="",chosen=new Set(),chooser="",shown=false,learnStatus=null,learnBusy=false,mockStartBusy=false;
+ let lastAvailKey='',lastAvailCount=null;
  function route(){return location.hash.slice(1)||"home"}
  function go(path){if(route()===path)render();else location.hash=path}
- function available(mode){return mode==="mock"?[...chosen].flatMap(c=>tiers[c][level]):[]}
- function capacity(){const el=document.getElementById("available");if(el)el.textContent=available(route()).length+" questions available";}
- function start(mode){
-  let items=available(mode),n=Number(document.getElementById("count").value);
-  if(!Number.isInteger(n)||n<1||n>items.length){document.getElementById("notice").textContent="Select topics and choose a question count within the available total.";return}
-  for(let i=0;i<n;i++){const j=i+Math.floor(Math.random()*(items.length-i));[items[i],items[j]]=[items[j],items[i]]}items=items.slice(0,n);
-  session={id:makeId(),topics:[...chosen],mode:'mock',items,answers:Array(n).fill(""),i:0,finished:false,deadline:level!=="easy"?Date.now()+items.reduce((s,r)=>s+duration(r),0)*1000:null};persistMock();go("mock/session");
+ function capacity(){
+  const el=document.getElementById("available");
+  if(!el||route()!=='mock')return;
+  const list=[...chosen].sort((x,y)=>x-y);
+  if(!list.length){el.textContent="0 questions available";lastAvailKey='';lastAvailCount=0;return;}
+  const key=list.join(',')+'|'+level;
+  if(key===lastAvailKey&&lastAvailCount!==null){el.textContent=lastAvailCount+" questions available";return;}
+  lastAvailKey=key;
+  el.textContent="Checking availability…";
+  fetch('/api/mock/availability?topics='+encodeURIComponent(list.join(','))+'&level='+encodeURIComponent(level))
+   .then(r=>r.ok?r.json():{available:0})
+   .then(d=>{
+    if(lastAvailKey!==key)return;
+    lastAvailCount=d.available??0;
+    const node=document.getElementById("available");
+    if(node)node.textContent=lastAvailCount+" questions available";
+   }).catch(()=>{
+    if(lastAvailKey===key){
+     const node=document.getElementById("available");
+     if(node)node.textContent="Could not check availability.";
+    }
+   });
+ }
+ async function start(mode){
+  if(mode!=='mock'||mockStartBusy)return;
+  const list=[...chosen].sort((x,y)=>x-y);
+  const n=Number(document.getElementById("count").value);
+  const notice=document.getElementById("notice");
+  if(!list.length||!Number.isInteger(n)||n<1){
+   if(notice)notice.textContent="Select topics and choose a valid question count.";
+   return;
+  }
+  mockStartBusy=true;
+  if(notice)notice.textContent="Preparing mock test…";
+  try{
+   const headers={'Content-Type':'application/json'};
+   const csrf=getCookie('leet_csrf');if(csrf)headers['X-CSRF-Token']=csrf;
+   const res=await fetch('/api/mock/start',{method:'POST',headers,body:JSON.stringify({topics:list,level,count:n})});
+   const data=await res.json().catch(()=>({}));
+   if(!res.ok)throw Error(typeof data.detail==='string'?data.detail:'Could not start mock test.');
+   const items=data.questions||[];
+   if(!items.length)throw Error('No questions available for this selection.');
+   session={
+    id:data.session_id,
+    lock_id:data.lock_id,
+    serverAuthoritative:true,
+    topics:list,
+    mode:'mock',
+    items,
+    answers:items.map(q=>data.answers?.[q.id]||""),
+    i:0,
+    finished:false,
+    deadline:data.remaining_seconds!==null&&data.remaining_seconds!==undefined?Date.now()+data.remaining_seconds*1000:null,
+   };
+   persistMock();
+   go("mock/session");
+  }catch(e){
+   const nEl=document.getElementById("notice");
+   if(nEl)nEl.textContent=e.message||'Could not start mock test.';
+  }finally{
+   mockStartBusy=false;
+  }
  }
 
  document.addEventListener("click",e=>{
   const action=e.target.closest("[data-action]")?.dataset.action;if(!action)return;
   const [cmd,val]=action.split(":");
-  if(cmd==="sync"){sync(session.id);return}
+  if(cmd==="sync"){if(session?.serverAuthoritative)submit();else sync(session.id);return}
   if(cmd==="go"){go(val);return}
   if(cmd==="start"){start(route());return}
   if(cmd==="reveal"){shown=true;render();return}
   if(cmd==="learn-submit"){submitLearn();return}
   if(cmd==="pick"){
-   if(route().startsWith("learn/")){learnPick=val;learnStatus=null;}else session.answers[session.i]=val;
+   if(route().startsWith("learn/")){learnPick=val;learnStatus=null;}
+   else if(session){
+    session.answers[session.i]=val;
+    const qObj=session.items[session.i];
+    if(qObj?.id)saveServerAnswer(qObj.id,val);
+   }
    render();return
   }
   if(cmd==="next"||cmd==="prev"){session.i+=cmd==="next"?1:-1;render();return}
@@ -681,20 +894,42 @@ function initialize(app,user,logout,setView,ui){
  });
  app.addEventListener("change",e=>{if(e.target.dataset.topic!==undefined){const c=Number(e.target.dataset.topic);if(e.target.checked)chosen.add(c);else chosen.delete(c);capacity()}else if(e.target.id==="jump")go("learn/"+route().split("/")[1]+"/"+e.target.value)});
  app.addEventListener("input",e=>{if(e.target.id==="search"){const needle=e.target.value.toLowerCase();app.querySelectorAll("[data-label]").forEach(el=>el.style.display=el.dataset.label.includes(needle)?"":"none")}if(e.target.dataset.slider!==undefined){const t=topics[+route().split("/")[1]],values=Array.from(app.querySelectorAll("[data-slider]"),el=>+el.value);values.forEach((v,i)=>document.getElementById("lv"+i).textContent=v);document.getElementById("labAnswer").textContent="Result · "+Number(t[6](...values).toFixed(2))}});
- window.addEventListener("hashchange",()=>{shown=false;learnPick="";learnStatus=null;learnBusy=false;render();window.scrollTo(0,0)});
+ window.addEventListener("hashchange",()=>{shown=false;learnPick="";learnStatus=null;learnBusy=false;currentQError='';render();window.scrollTo(0,0)});
  let level="easy", lockedHash=false;
  const saveKey="leetapptitude.mock.v2."+user.id;
  const activeMock=()=>session?.mode==="mock"&&!session.finished;
  function persistMock(){
-  try{if(activeMock())localStorage.setItem(saveKey,JSON.stringify({id:session.id,topics:session.topics,ids:session.items.map(r=>[r.c,r.s,r.n]),answers:session.answers,i:session.i,level,deadline:session.deadline}));else localStorage.removeItem(saveKey)}catch{}
+  try{if(activeMock())localStorage.setItem(saveKey,JSON.stringify({id:session.id,lock_id:session.lock_id||null,topics:session.topics,items:session.items,answers:session.answers,i:session.i,level,deadline:session.deadline}));else localStorage.removeItem(saveKey)}catch{}
  }
- function resumeMock(){
+ async function resumeMock(){
   try{
-   const raw=JSON.parse(localStorage.getItem(saveKey)||"null");if(!raw)return;
-   const items=raw.ids.map(([c,s,n])=>chapters[c].find(r=>r.s===s&&r.n===n));
-   if(!items.length||items.some(r=>!r)||!Array.isArray(raw.answers)||raw.answers.length!==items.length)throw Error();
-   level=raw.level;session={id:raw.id||makeId(),topics:raw.topics||[...new Set(items.map(r=>r.c))],mode:"mock",items,answers:raw.answers,i:Math.min(items.length-1,Math.max(0,raw.i)),deadline:raw.deadline,finished:false};location.hash="mock/session";expire();
-  }catch{try{localStorage.removeItem(saveKey)}catch{}}
+   const res=await fetch('/api/mock/active');
+   if(res.ok){
+    const data=await res.json();
+    if(data.active&&data.session){
+     const s=data.session;
+     level=s.level||'easy';
+     session={
+      id:s.session_id,
+      lock_id:s.lock_id,
+      serverAuthoritative:true,
+      topics:s.topics||[],
+      mode:'mock',
+      items:s.questions||[],
+      answers:(s.questions||[]).map(q=>s.answers?.[q.id]||""),
+      i:0,
+      finished:false,
+      deadline:s.remaining_seconds!==null&&s.remaining_seconds!==undefined?Date.now()+s.remaining_seconds*1000:null,
+     };
+     persistMock();
+     location.hash="mock/session";
+     expire();
+     render();
+     return;
+    }
+   }
+  }catch{}
+  try{localStorage.removeItem(saveKey)}catch{}
  }
  function expire(){
   if(activeMock()&&session.deadline&&Date.now()>=session.deadline){submit();session.timedOut=true;persistMock();render();return true}return false;
@@ -705,18 +940,12 @@ function initialize(app,user,logout,setView,ui){
   if(clock)clock.textContent=Math.floor(seconds/60)+":"+String(seconds%60).padStart(2,"0");
  }
  function duration(r){
-  const topic=r.c>=35?1.45:[3,4,8,9,23,24,29,30].includes(r.c)?1.25:1;
-  const size=Math.min(1.35,1+r.d.text.length/1500);
+  const tid=r.topic_id??r.c??0;
+  const txt=r.text??r.d?.text??'';
+  const topic=tid>=35?1.45:[3,4,8,9,23,24,29,30].includes(tid)?1.25:1;
+  const size=Math.min(1.35,1+txt.length/1500);
   return Math.round((level==="medium"?115:65)*topic*size);
  }
- function difficulty(r){
-  const text=r.d.text.toLowerCase(),symbols=(text.match(/\d+(?:\.\d+)?|[%√²³]/g)||[]).length;
-  return Math.min(500,text.length)/40+symbols*.45+(r.d.context?5:0)+(/successiv|at least|at most|statements|combined|respectively|difference between|mixture|replaced/.test(text)?4:0)+Math.min(450,r.d.solution.length)/90;
- }
- const tiers=chapters.map(group=>{
-  const sorted=group.filter(r=>!r.practice&&!r.d.sourceConflict&&!r.d.hold).sort((a,b)=>difficulty(a)-difficulty(b)||a.n-b.n);
-  return Object.fromEntries(["easy","medium","hard"].map((name,i)=>[name,sorted.slice(Math.floor(sorted.length*i/3),i===2?sorted.length:Math.floor(sorted.length*(i+1)/3))]));
- });
  function warnExit(){
   const msg=document.getElementById("notice");if(msg){msg.textContent="Please complete and submit your mock test before exiting.";msg.scrollIntoView?.({block:"nearest"})}
  }

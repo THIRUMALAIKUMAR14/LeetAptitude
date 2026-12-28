@@ -29,7 +29,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { topics } from '../bank';
+import { topics } from '../topicsMeta';
 import { MathText, SkeletonBlock, apiJson } from '../components/SharedUI';
 
 const AI_TABS = [

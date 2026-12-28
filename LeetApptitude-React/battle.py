@@ -694,6 +694,69 @@ def install_battle(app, connect, current_user, token_hash_fn) -> None:
             ).fetchall()
 
             from game import compute_streak
+
+            # Batch-aggregated maps (replaces 5xN per-user queries with constant O(1) SQL queries)
+            bwins_map = {
+                r[0]: r[1]
+                for r in db.execute(
+                    "SELECT winner_uid, COUNT(*) FROM battle_results WHERE winner_uid IS NOT NULL GROUP BY winner_uid"
+                ).fetchall()
+            }
+            fire_days_map: dict[int, set[str]] = {}
+            for f_uid, f_day in db.execute("SELECT uid, day FROM fire_days").fetchall():
+                fire_days_map.setdefault(f_uid, set()).add(f_day)
+            badges_map: dict[int, list[str]] = {}
+            for b_uid, b_title in db.execute(
+                """SELECT ua.uid, a.title FROM user_achievements ua
+                   JOIN achievements a ON a.code=ua.achievement_code
+                   ORDER BY ua.earned_at DESC"""
+            ).fetchall():
+                bl = badges_map.setdefault(b_uid, [])
+                if len(bl) < 3:
+                    bl.append(b_title)
+
+            battle_stats_map: dict[int, tuple[int, int, int, int]] = {}
+            weekly_map: dict[int, tuple[int, int]] = {}
+            qa_map: dict[int, tuple[int, int, int]] = {}
+            learn_solves_map: dict[int, int] = {}
+
+            if mode == "battle":
+                for r in db.execute(
+                    """SELECT bp.uid, COUNT(*),
+                              SUM(CASE WHEN br.winner_uid=bp.uid THEN 1 ELSE 0 END),
+                              COALESCE(SUM(bp.score), 0),
+                              COALESCE(SUM(bp.correct_count), 0)
+                       FROM battle_players bp
+                       JOIN battle_results br ON br.room_id=bp.room_id
+                       GROUP BY bp.uid"""
+                ).fetchall():
+                    battle_stats_map[r[0]] = (r[1] or 0, r[2] or 0, r[3] or 0, r[4] or 0)
+            elif mode == "weekly_challenge":
+                for r in db.execute(
+                    "SELECT uid, COALESCE(SUM(score), 0), COUNT(*) FROM weekly_entries WHERE answers!='{}' GROUP BY uid"
+                ).fetchall():
+                    weekly_map[r[0]] = (r[1] or 0, r[2] or 0)
+            else:
+                clauses: list[str] = []
+                params: list[Any] = []
+                if since_date:
+                    clauses.append("attempt_date>=?")
+                    params.append(since_date)
+                if mode == "topic" and topic_id is not None:
+                    clauses.append("topic_id=?")
+                    params.append(topic_id)
+                where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+                for r in db.execute(
+                    f"""SELECT uid, COUNT(*), COALESCE(SUM(is_correct), 0),
+                               COUNT(DISTINCT CASE WHEN is_correct=1 THEN question_id END)
+                        FROM question_attempts {where_sql} GROUP BY uid""",
+                    tuple(params),
+                ).fetchall():
+                    qa_map[r[0]] = (r[1] or 0, r[2] or 0, r[3] or 0)
+                if mode == "all_time":
+                    for r in db.execute("SELECT uid, COUNT(*) FROM learn_solves GROUP BY uid").fetchall():
+                        learn_solves_map[r[0]] = r[1] or 0
+
             entries = []
             for u_row in users_rows:
                 uid, name, pic, username, pub, anon, alias = u_row
@@ -701,72 +764,34 @@ def install_battle(app, connect, current_user, token_hash_fn) -> None:
                     continue
 
                 if mode == "battle":
-                    b = db.execute(
-                        """SELECT COUNT(*),
-                                  SUM(CASE WHEN br.winner_uid=? THEN 1 ELSE 0 END),
-                                  COALESCE(SUM(bp.score), 0),
-                                  COALESCE(SUM(bp.correct_count), 0)
-                           FROM battle_players bp
-                           JOIN battle_results br ON br.room_id=bp.room_id
-                           WHERE bp.uid=?""",
-                        (uid, uid),
-                    ).fetchone()
-                    battles, wins, b_score, b_cor = b[0] or 0, b[1] or 0, b[2] or 0, b[3] or 0
+                    battles, wins, b_score, b_cor = battle_stats_map.get(uid, (0, 0, 0, 0))
                     if battles == 0 and uid != my_uid:
                         continue
                     ranking_score = wins * 150 + b_score // 10
                     unique_solves = b_cor
                     accuracy = round((wins / battles) * 100, 1) if battles else 0.0
                 elif mode == "weekly_challenge":
-                    wc = db.execute(
-                        "SELECT COALESCE(SUM(score), 0), COUNT(*) FROM weekly_entries WHERE uid=? AND answers!='{}'",
-                        (uid,),
-                    ).fetchone()
-                    w_score, w_cnt = wc[0] or 0, wc[1] or 0
+                    w_score, w_cnt = weekly_map.get(uid, (0, 0))
                     if w_cnt == 0 and uid != my_uid:
                         continue
                     ranking_score = w_score * 20
                     unique_solves = w_score
                     accuracy = round((w_score / (w_cnt * 25)) * 100, 1) if w_cnt else 0.0
                 else:
-                    params: list[Any] = [uid]
-                    where = "uid=?"
-                    if since_date:
-                        where += " AND attempt_date>=?"
-                        params.append(since_date)
-                    if mode == "topic" and topic_id is not None:
-                        where += " AND topic_id=?"
-                        params.append(topic_id)
-                    qa = db.execute(
-                        f"""SELECT COUNT(*), COALESCE(SUM(is_correct), 0),
-                                   COUNT(DISTINCT CASE WHEN is_correct=1 THEN question_id END)
-                            FROM question_attempts WHERE {where}""",
-                        tuple(params),
-                    ).fetchone()
-                    att, cor, uniq = qa[0] or 0, qa[1] or 0, qa[2] or 0
+                    att, cor, uniq = qa_map.get(uid, (0, 0, 0))
                     if mode == "all_time":
-                        ls = db.execute("SELECT COUNT(*) FROM learn_solves WHERE uid=?", (uid,)).fetchone()[0]
-                        uniq = max(uniq, ls)
+                        uniq = max(uniq, learn_solves_map.get(uid, 0))
                     if att == 0 and uniq == 0 and uid != my_uid:
                         continue
                     accuracy = round((cor / att) * 100, 1) if att else (100.0 if uniq > 0 else 0.0)
-                    bwins = db.execute("SELECT COUNT(*) FROM battle_results WHERE winner_uid=?", (uid,)).fetchone()[0]
+                    bwins = bwins_map.get(uid, 0)
                     # Anti-farming: score based on unique solves + accuracy bonus + battle wins
                     ranking_score = int(uniq * 10 + (accuracy * 0.5 if att >= 10 else 0) + bwins * 25)
                     unique_solves = uniq
 
-                fire_days = {r[0] for r in db.execute("SELECT day FROM fire_days WHERE uid=?", (uid,)).fetchall()}
-                streak = compute_streak(fire_days, today_d)
-                bwins_total = db.execute("SELECT COUNT(*) FROM battle_results WHERE winner_uid=?", (uid,)).fetchone()[0]
-                badges = [
-                    r[0]
-                    for r in db.execute(
-                        """SELECT a.title FROM user_achievements ua
-                           JOIN achievements a ON a.code=ua.achievement_code
-                           WHERE ua.uid=? ORDER BY ua.earned_at DESC LIMIT 3""",
-                        (uid,),
-                    ).fetchall()
-                ]
+                streak = compute_streak(fire_days_map.get(uid, set()), today_d)
+                bwins_total = bwins_map.get(uid, 0)
+                badges = badges_map.get(uid, [])
                 display = (alias.strip() or f"Scholar #{uid}") if anon else ((name or "").strip() or username or f"Student {uid}")
                 entries.append({
                     "uid": uid,

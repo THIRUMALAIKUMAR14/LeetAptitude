@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test tests/frontend_smoke.test.mjs",
     "build": "vite build"
   },
   "keywords": [],
@@ -12,6 +12,7 @@
   "license": "ISC",
   "type": "module",
   "dependencies": {
+    "dompurify": "^3.5.2",
     "firebase": "^13.5.0",
     "katex": "^0.19.1",
     "lucide-react": "^1.91.0",

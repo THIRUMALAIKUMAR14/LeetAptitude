@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Award, Medal, Search, Trophy } from 'lucide-react';
-import { topics } from '../bank';
+import { topics } from '../topicsMeta';
 import { SkeletonBlock, apiJson } from '../components/SharedUI';
 
 const MODES = [

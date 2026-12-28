@@ -4,7 +4,7 @@ import json
 import sqlite3
 import time
 
-CURRENT_MIGRATION_VERSION = 2
+CURRENT_MIGRATION_VERSION = 4
 
 DEFAULT_ACHIEVEMENTS = [
     ("first_step", "First Step", "Solved your first aptitude question correctly.", "milestone", "emerald", 1, "correct_total", 1),
@@ -757,6 +757,106 @@ def run_migrations(db: sqlite3.Connection) -> None:
 
     db.execute(
         "INSERT OR IGNORE INTO schema_migrations(version, description, applied_at) VALUES(?, ?, ?)",
-        (CURRENT_MIGRATION_VERSION, "Hybrid AI Tutor permanent storage, review, jobs, and analytics", now),
+        (2, "Hybrid AI Tutor permanent storage, review, jobs, and analytics", now),
+    )
+
+    # Migration v3: Canonical backend-only question bank + per-user active Mock Test locks (additive only).
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS topics (
+            id INTEGER PRIMARY KEY,
+            slug TEXT UNIQUE NOT NULL,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            formulas_json TEXT NOT NULL DEFAULT '[]',
+            video_title TEXT NOT NULL DEFAULT '',
+            video_youtube_id TEXT NOT NULL DEFAULT '',
+            prerequisites_json TEXT NOT NULL DEFAULT '[]',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            updated_at INTEGER NOT NULL DEFAULT 0
+        );
+
+        CREATE TABLE IF NOT EXISTS questions (
+            id TEXT PRIMARY KEY,
+            topic_id INTEGER NOT NULL REFERENCES topics(id),
+            set_index INTEGER NOT NULL DEFAULT 0,
+            q_num INTEGER NOT NULL DEFAULT 0,
+            set_title TEXT NOT NULL DEFAULT 'Exercise',
+            text TEXT NOT NULL DEFAULT '',
+            has_text INTEGER NOT NULL DEFAULT 1,
+            options_json TEXT NOT NULL DEFAULT '{}',
+            correct_answer TEXT,
+            solution_text TEXT NOT NULL DEFAULT '',
+            book_solution_json TEXT NOT NULL DEFAULT '[]',
+            book_page TEXT,
+            formula TEXT NOT NULL DEFAULT '',
+            difficulty_score REAL NOT NULL DEFAULT 0.5,
+            difficulty_tier TEXT NOT NULL DEFAULT 'medium',
+            chart_key TEXT,
+            chart_svg TEXT,
+            is_practice INTEGER NOT NULL DEFAULT 0,
+            hold INTEGER NOT NULL DEFAULT 0,
+            source_conflict INTEGER NOT NULL DEFAULT 0,
+            eligible INTEGER NOT NULL DEFAULT 0,
+            is_custom INTEGER NOT NULL DEFAULT 0,
+            active INTEGER NOT NULL DEFAULT 1,
+            revision_no INTEGER NOT NULL DEFAULT 1,
+            content_sha256 TEXT NOT NULL DEFAULT '',
+            updated_at INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS idx_questions_topic_tier ON questions(topic_id, difficulty_tier, eligible, active);
+        CREATE INDEX IF NOT EXISTS idx_questions_topic_set ON questions(topic_id, set_index, q_num);
+        CREATE INDEX IF NOT EXISTS idx_questions_eligible ON questions(eligible, active, topic_id);
+
+        CREATE TABLE IF NOT EXISTS active_mock_locks (
+            lock_id TEXT PRIMARY KEY,
+            uid INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            topics_json TEXT NOT NULL DEFAULT '[]',
+            level TEXT NOT NULL DEFAULT 'easy',
+            question_ids_json TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'active',
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            released_at INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_aml_uid_status_exp ON active_mock_locks(uid, status, expires_at);
+    """)
+
+    db.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, description, applied_at) VALUES(?, ?, ?)",
+        (3, "Canonical backend question bank tables and active mock test locks", now),
+    )
+
+    # Migration v4: Server-authoritative Mock Test sessions (Phase 3, additive only).
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS mock_sessions (
+            id TEXT PRIMARY KEY,
+            uid INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            topics_json TEXT NOT NULL DEFAULT '[]',
+            level TEXT NOT NULL DEFAULT 'easy',
+            question_ids_json TEXT NOT NULL DEFAULT '[]',
+            answers_json TEXT NOT NULL DEFAULT '{}',
+            answer_times_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'active',
+            score INTEGER,
+            correct_count INTEGER NOT NULL DEFAULT 0,
+            wrong_count INTEGER NOT NULL DEFAULT 0,
+            unanswered_count INTEGER NOT NULL DEFAULT 0,
+            total INTEGER NOT NULL DEFAULT 0,
+            accuracy REAL NOT NULL DEFAULT 0.0,
+            signature TEXT NOT NULL DEFAULT '',
+            duration_seconds INTEGER,
+            started_at INTEGER NOT NULL,
+            expires_at INTEGER,
+            submitted_at INTEGER,
+            time_consumed_seconds INTEGER NOT NULL DEFAULT 0,
+            receipt_json TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_ms_uid_status ON mock_sessions(uid, status, started_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_ms_uid_sig ON mock_sessions(uid, signature);
+    """)
+
+    db.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version, description, applied_at) VALUES(?, ?, ?)",
+        (CURRENT_MIGRATION_VERSION, "Server-authoritative mock test sessions", now),
     )
     db.commit()

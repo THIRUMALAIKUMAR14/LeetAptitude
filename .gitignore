@@ -1,0 +1,25 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+.mfa_master.key
+*.pem
+*.key
+*service-account*.json
+*credentials*.json
+
+# Databases and local backups (NEVER commit)
+*.sqlite3
+*.sqlite3-*
+*.db
+backups/
+backups_store/
+*.bak
+*.zip
+
+# Dependencies and caches
+node_modules/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.log

@@ -54,6 +54,9 @@ def iso_env(tmp_path, monkeypatch):
 def _login_student(client: TestClient, email: str):
     r = client.post("/api/login", json={"email": email, "password": STUDENT_PW})
     assert r.status_code == 200, r.text
+    csrf = client.cookies.get("leet_csrf", "")
+    if csrf:
+        client.headers["X-CSRF-Token"] = csrf
     return r.json()
 
 

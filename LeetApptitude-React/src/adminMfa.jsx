@@ -325,10 +325,10 @@ export function RecoveryCodesPanel({ codes, onCopy, onDownload, copied }) {
   );
 }
 
-export function downloadRecoveryCodesTxt(codes) {
+export function downloadRecoveryCodesTxt(codes, accountEmail = '') {
   const content = [
     'LeetApptitude Administrator Emergency Recovery Codes',
-    'Account: thirumalaikumarc.9489@gmail.com',
+    `Account: ${accountEmail || 'Administrator'}`,
     `Generated (IST): ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}`,
     '',
     'Store these single-use recovery codes in a secure offline location.',
@@ -350,6 +350,7 @@ export function downloadRecoveryCodesTxt(codes) {
 
 export function AdminMfaEnroll({ email, initialPassword = '', onSuccess, onBack }) {
   const [step, setStep] = useState('authorize'); // 'authorize' | 'scan' | 'recovery'
+  const [enrollEmail, setEnrollEmail] = useState(email || '');
   const [password, setPassword] = useState(initialPassword);
   const [enrollToken, setEnrollToken] = useState('');
   const [showPw, setShowPw] = useState(false);
@@ -371,7 +372,7 @@ export function AdminMfaEnroll({ email, initialPassword = '', onSuccess, onBack 
       const res = await adminApi('admin/mfa/enroll/start', {
         method: 'POST',
         body: {
-          email: email || 'thirumalaikumarc.9489@gmail.com',
+          email: enrollEmail.trim().toLowerCase(),
           password,
           enrollment_token: enrollToken.trim(),
         },
@@ -428,9 +429,23 @@ export function AdminMfaEnroll({ email, initialPassword = '', onSuccess, onBack 
           <h2>Administrator 2FA Setup</h2>
           <p className="sub">
             Google Authenticator two-factor authentication is mandatory for{' '}
-            <strong>{email || 'thirumalaikumarc.9489@gmail.com'}</strong>. Enter your password and
+            <strong>{enrollEmail || 'the administrator account'}</strong>. Enter your password and
             the single-use enrollment authorization code generated on the server.
           </p>
+
+          {!email && (
+            <label>
+              Administrator Email
+              <input
+                className="field"
+                type="email"
+                value={enrollEmail}
+                onChange={(e) => setEnrollEmail(e.target.value)}
+                autoComplete="username"
+                required
+              />
+            </label>
+          )}
 
           <label>
             Administrator Password

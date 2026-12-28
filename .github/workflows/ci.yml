@@ -1,0 +1,43 @@
+name: LeetApptitude CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, staging]
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: LeetApptitude-React
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python -m pytest -q
+
+  frontend-build-and-leak-scan:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: LeetApptitude-React
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm audit --audit-level=high
+      - run: npm run build
+      - name: Verify zero legacy BOOK / answer-key leaks in bundle
+        run: |
+          python3 - <<'EOF'
+          from pathlib import Path
+          needles = ["context-36-1-1", "Which one of the following is not a prime number", "const BOOK=", "sourceConflict", "native-layout"]
+          hits = [(f.name, n) for f in Path("dist/assets").glob("*.js") for n in needles if n in f.read_text(encoding="utf-8", errors="ignore")]
+          assert not hits, f"Legacy leaks detected: {hits}"
+          print("OK: 0 legacy leaks in dist/assets/*.js")
+          EOF
